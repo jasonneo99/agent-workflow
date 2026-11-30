@@ -4,7 +4,7 @@ export { DEADLOCK_DETECTED, isDeadlockError, withDeadlockRetry } from "./deadloc
 export { attachProjectFixTask, listProjectFixTasks, resolveProjectFixTask, type ProjectFixTask } from "./project-fix-tasks.js";
 export { blockOrDeferWorkflowTask, retryableHold, exhaustedHoldMessage, RETRY_LIMITS } from "./task-retry.js";
 export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
-export { recurringBatchPauseReason, resumeRecurringBatch, RecurringBatchPausedError } from "./recurring-batch-guard.js";
+export { recurringBatchPauseReason, recurringBatchDuplicateReason, resumeRecurringBatch, RecurringBatchPausedError, RecurringBatchDuplicateError } from "./recurring-batch-guard.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,
   requeueClaimedWorkflowTask, deferWorkflowTaskForHost, hostWaitDelaySeconds, HOST_WAIT_SCHEDULE_SECONDS,
@@ -1418,10 +1418,12 @@ export async function createWorkflowRun(input: CreateRunInput): Promise<{ projec
         if(gaps.length)throw new AdmissionPreflightError(formatAdmissionGaps(gaps,input.projectName),gaps);
       }
       if(input.recurringBatchGuard===true&&input.prepareOnly!==true){
-        const {recurringBatchPauseReason,recurringBatchKey,RecurringBatchPausedError}=await import('./recurring-batch-guard.js');
+        const {recurringBatchPauseReason,recurringBatchKey,RecurringBatchPausedError,recurringBatchDuplicateReason,RecurringBatchDuplicateError}=await import('./recurring-batch-guard.js');
         const key={projectRootUri:input.projectRootUri,workflowId:input.workflow.id,requester:input.requester,requesterChannel:input.requesterChannel};
         const paused=await recurringBatchPauseReason(client,key);
         if(paused)throw new RecurringBatchPausedError(paused,recurringBatchKey(key));
+        const duplicate=await recurringBatchDuplicateReason(client,{...key,task:input.task});
+        if(duplicate)throw new RecurringBatchDuplicateError(duplicate.reason,duplicate.runId);
       }
       const hints=input.acceptanceRequirements?.sourcePaths??input.evaluationMetadata?.recoveryWritePaths??(input.evaluationMetadata?.taskGrant as {sourceWritePaths?:unknown}|undefined)?.sourceWritePaths;
       if(Array.isArray(hints)&&hints.length<=256&&hints.every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!value.startsWith('/')&&!/[\\*?\[\]{}\x00-\x1f]/u.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..')))executionPipeline.sourcePaths=[...new Set(hints)] as string[];

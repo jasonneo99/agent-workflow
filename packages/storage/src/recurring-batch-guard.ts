@@ -7,7 +7,8 @@ import { appendActionReceipt } from "./receipt-writer.js";
  * same requester on consecutive days. After two consecutive days on which it
  * ran and every run failed or blocked, new items are paused until a run
  * succeeds or the owner resumes the batch, so a broken schedule stops spending
- * provider time on repeats of the same failure. */
+ * provider time on repeats of the same failure. An item identical to one from
+ * the same batch that is still failing or blocked is not queued again. */
 export const RECURRING_BATCH_FAILED_DAYS = 2;
 
 export interface RecurringBatchKey { projectRootUri: string; workflowId: string; requester?: string | null; requesterChannel?: string | null }
@@ -40,6 +41,34 @@ export async function recurringBatchPauseReason(client: pg.Client, input: Recurr
   return `Recurring batch paused: every ${input.workflowId} run queued by this requester for this project failed or blocked on each of the last `
     + `${RECURRING_BATCH_FAILED_DAYS} days. Fix the cause shown on those runs, then resume with `
     + `\`npm run agentflow -- recurring-batch resume --project "${input.projectRootUri}" --workflow ${input.workflowId}\`. No run was created.`;
+}
+
+export class RecurringBatchDuplicateError extends Error {
+  constructor(message: string, readonly runId: string) { super(message); this.name = "RecurringBatchDuplicateError"; }
+}
+
+/** Whitespace- and case-insensitive task identity within one batch. */
+export const batchTaskIdentity = (task: string) => task.trim().replace(/\s+/gu, " ").toLowerCase();
+
+/** Null when the batch may queue this task; otherwise why an identical item
+ * from the same batch is still failing or blocked. A run stops counting once
+ * it is dismissed, withdrawn or replaced, or once the task has completed in a
+ * later run. */
+export async function recurringBatchDuplicateReason(client: pg.Client, input: RecurringBatchKey & { task: string }): Promise<{ runId: string; reason: string } | null> {
+  const row = (await client.query<{ id: string; status: string }>(
+    `select r.id::text, r.status from workflow_runs r join projects p on p.id=r.project_id
+      where p.root_uri=$1 and r.workflow_id=$2 and r.requester is not distinct from $3 and r.requester_channel=$4
+        and r.status in ('failed','blocked') and r.replacement_run_id is null
+        and regexp_replace(lower(btrim(r.task)), '\\s+', ' ', 'g') = $5
+        and not exists(select 1 from action_receipts d where d.run_id=r.id and d.action_type in ('failed_run_dismissed','workflow_run_withdrawn'))
+        and not exists(select 1 from workflow_runs later where later.project_id=r.project_id and later.workflow_id=r.workflow_id
+          and later.status='completed' and later.started_at > r.started_at
+          and regexp_replace(lower(btrim(later.task)), '\\s+', ' ', 'g') = $5)
+      order by r.started_at desc, r.id desc limit 1`,
+    [input.projectRootUri, input.workflowId, input.requester ?? null, input.requesterChannel ?? "dashboard", batchTaskIdentity(input.task)])).rows[0];
+  if (!row) return null;
+  return { runId: row.id, reason: `Recurring batch item not queued: an identical ${input.workflowId} item from this batch (run ${row.id}) is still ${row.status}. `
+    + `Fix and resume that run, or dismiss it (\`npm run agentflow -- dismiss ${row.id}\`), before queueing it again. No run was created.` };
 }
 
 /** Owner action: allow a paused recurring batch to run again. The receipt is

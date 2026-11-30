@@ -42,3 +42,28 @@ test("a recurring batch pauses after two consecutive failed days until it succee
   assert.ok(resumed.runId);
   assert.ok((await create()).runId, "a resumed batch queues again");
 });
+
+test("an identical recurring item is not queued while an earlier one is still failing or blocked", async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "recurring-dedupe-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await withClient(c => c.query("insert into agents(id,display_name,category,source_path,definition) values('implementation-agent','Synthetic implementer','test','synthetic','{}'),('workflow-orchestrator','Synthetic orchestrator','test','synthetic','{}') on conflict(id) do nothing"));
+  const workflow = workflowSchema.parse({ id: "recurring-dedupe-" + randomUUID(), name: "Synthetic recurring dedupe", description: "Review", lead: "implementation-agent",
+    execution: { kind: "read-only" }, stages: [{ id: "inspect", agent: "implementation-agent", goal: "Inspect", output: "evidence" }] });
+  await withClient(c => c.query("insert into workflows(id,name,source_path,definition) values($1,$2,'synthetic',$3)", [workflow.id, workflow.name, JSON.stringify(workflow)]));
+  const config = projectConfigSchema.parse({ project: { name: "Synthetic dedupe", autonomy: 2 } });
+  const create = (task: string, guarded = true, requester = "scheduler") => api.createWorkflowRun({ recurringBatchGuard: guarded, projectName: "Synthetic dedupe", projectRootUri: root, projectProfile: "test",
+    projectConfig: config, workflow, task, autonomy: "2", policyProfile: "local", policySnapshot: config, policySnapshotHash: "0".repeat(64), requester, requesterChannel: "cli" });
+  const setStatus = (runId: string, status: string) => withClient(c => c.query("update workflow_runs set status=$2 where id=$1", [runId, status]));
+
+  const first = await create("Check  the nightly report");
+  await setStatus(first.runId, "blocked");
+  await assert.rejects(create("check the nightly report "), (error: Error & { runId?: string }) => error.name === "RecurringBatchDuplicateError"
+    && error.runId === first.runId && /still blocked/u.test(error.message) && /agentflow -- dismiss/u.test(error.message));
+  assert.ok((await create("Check the weekly report")).runId, "a different task is a different item");
+  assert.ok((await create("Check the nightly report", true, "someone-else")).runId, "another requester's batch is separate");
+  assert.ok((await create("Check the nightly report", false)).runId, "callers without the guard are unaffected");
+  await setStatus(first.runId, "failed");
+  await assert.rejects(create("Check the nightly report"), /still failed/u);
+  assert.equal(await api.dismissFailedWorkflowRun({ runId: first.runId, actor: "owner", reason: "synthetic" }), true);
+  assert.ok((await create("Check the nightly report")).runId, "a dismissed item no longer holds the batch");
+});

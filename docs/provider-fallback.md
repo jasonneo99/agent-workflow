@@ -43,6 +43,11 @@ batch completes or the owner runs:
 npm run agentflow -- recurring-batch resume --project <dir> --workflow <id>
 ```
 
+Within a batch, an item whose task text matches (ignoring case and spacing) an
+earlier item that is still failed or blocked is not queued again; the refusal
+names that run. It counts again once that run is dismissed, withdrawn or
+replaced, or once the same task completes in a later run.
+
 Account quota exhaustion is a visible policy condition. It advances only when
 `allowQuotaFallback` is explicitly true and the next candidate has both
 `fleetApproved: true` and a non-empty `dataPolicy`. This proves policy intent; it
