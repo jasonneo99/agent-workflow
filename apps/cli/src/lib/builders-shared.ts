@@ -1664,6 +1664,7 @@ export async function queueWorkflow(ctx: CliContext, input: {
       subjectHash: await sourceSubjectHash(projectDir, requirements.sourcePaths) };
   }
   const run = await createWorkflowRun({
+    admissionPreflight: true,
     relatedRunId: input.relatedRunId,
     relatedRunReason: input.relatedRunReason,
     acceptanceRequirements,

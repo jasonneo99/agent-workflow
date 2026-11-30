@@ -5,6 +5,8 @@ export { isInternalWorkflowReceiptWrite } from "./stage-file-actions.js";
 import { boundedProjectFileSearchResult } from "./project-file-search.js";
 export { boundedProjectFileSearch, boundedProjectFileSearchResult } from "./project-file-search.js";
 import path from "node:path";
+import os from "node:os";
+import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
 import { inspectStageWritePostimages, reconstructRunWriteFootprint } from "./continuation-ownership.js";
 import { acceptanceGate } from "../../storage/src/acceptance.js";
 import { getWorkflowAcceptanceDecision } from "../../storage/src/postgres.js";
@@ -64,6 +66,7 @@ import {
   recordRunAction,
   requeueExpiredWorkflowTaskLeases,
   requeueClaimedWorkflowTask,
+  deferWorkflowTaskForHost,
   renewWorkflowTaskLease,
   assertWorkflowTaskLease,
   requestActionApproval,
@@ -229,8 +232,21 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           localProjectRootUri=preparation.root;
           await recordRunAction({runId:task.runId,taskId:task.taskId,agentId:task.agentId,actionType:'run_execution_prepared',target:localProjectRootUri,summary:'Prepared the required run context and isolated source workspace; no legacy host fallback or acceptance is implied.',artifactKind:'run_preparation',artifactContent:{executionPipeline:task.executionPipeline,workspace:preparation.workspace??null,readiness:preparation.readiness??[],admission:preparation.admission??null}});
         }catch(error){
-          const reason=error instanceof Error?error.message:String(error);
-          await blockWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary:reason,reason,artifact:{phase:'runtime-preparation',outcome:'blocked',blockedReason:reason,executionPipeline:task.executionPipeline}});
+          let reason=error instanceof Error?error.message:String(error);
+          // A host that is not ready (Docker down, context missing) is not the
+          // item's fault: wait on the host with bounded backoff, then block.
+          const hostIssue=hostReadinessIssue(reason);
+          if(hostIssue){
+            const waited=await deferWorkflowTaskForHost({taskId:task.taskId,runId:task.runId,workerId:task.workerId!,fencingToken:task.fencingToken,issue:hostIssue,reason,host:os.hostname()});
+            if(waited?.deferred){stageTelemetry.end('blocked',`Waiting on host (${hostIssue}); retry ${waited.attempt} in ${waited.delaySeconds}s.`);continue;}
+            if(waited===null){stageTelemetry.end('blocked','Task claim was lost while waiting on the host.');continue;}
+            reason=`${reason}\nThe host stayed unavailable for ${waited.attempts} automatic retries; requeue the item after fixing the host.`;
+          }
+          // Name every setup gap and its fix, not only the first one that threw.
+          // The artifact keeps the exact original reason that reconciliation matches.
+          const gaps=projectAdmissionGaps(project,projectResolution.localRootUri);
+          const summary=gaps.length?`${reason}\n${formatAdmissionGaps(gaps,project.project.name)}`:reason;
+          await blockWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary,reason:summary,artifact:{phase:'runtime-preparation',outcome:'blocked',blockedReason:reason,executionPipeline:task.executionPipeline,...(gaps.length?{admissionGaps:gaps}:{})}});
           stageTelemetry.end('blocked',reason);result.failed+=1;continue;
         }
       }

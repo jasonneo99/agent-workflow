@@ -73,10 +73,10 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 const RUN_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const runIdFrom = (output: string) => output.match(new RegExp(`^Run: (${RUN_ID})`, "mu"))?.[1] ?? output.match(new RegExp(`workflow run (${RUN_ID})`, "iu"))?.[1];
 
-async function makeProject(name: string): Promise<string> {
+async function makeProject(name: string, testScript = "node -e 0"): Promise<string> {
   const dir = path.join(work, name);
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, "package.json"), JSON.stringify({ name, scripts: { test: "node -e 0" } }));
+  await writeFile(path.join(dir, "package.json"), JSON.stringify({ name, scripts: { test: testScript } }));
   const git = (gitArgs: string[]) => new Promise<void>((resolve, reject) => {
     const child = spawn("git", gitArgs, { cwd: dir, stdio: "ignore" });
     child.once("exit", code => code === 0 ? resolve() : reject(new Error(`git ${gitArgs[0]} failed`)));
@@ -124,7 +124,9 @@ try {
   await cli(["bootstrap-storage"]);
 
   const billing = await makeProject("billing-api");
-  const portal = await makeProject("web-portal");
+  // node --test gives init-project's native default profile, so queue-time
+  // admission accepts the build-feature item and it blocks later, at implement.
+  const portal = await makeProject("web-portal", "node --test");
   const completed = runIdFrom(await cli(["run-and-watch", "answer-question", "--project", billing, "--task", "Which services does billing call when an invoice is finalized?"], 300_000));
   const blocked = runIdFrom(await cli(["run-and-watch", "build-feature", "--project", portal, "--task", "Add a dark mode toggle to account settings"], 300_000, [0, 2]));
   const queued = runIdFrom(await cli(["run", "answer-question", "--project", portal, "--task", "Where is the session timeout configured?"]));

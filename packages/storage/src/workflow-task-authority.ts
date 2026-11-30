@@ -133,6 +133,68 @@ async function lockWorkflowTaskClaim(client: pg.Client, input: {
   return owned.rows[0] ?? null;
 }
 
+/** Bounded backoff for a task whose host is not ready (about 4.5 hours in all). */
+export const HOST_WAIT_SCHEDULE_SECONDS = [60, 120, 300, 600, 1200, 1800, 1800, 1800, 1800, 1800, 1800, 1800] as const;
+/** One host alert per host and issue in this window. */
+export const HOST_ALERT_WINDOW_HOURS = 6;
+export function hostWaitDelaySeconds(priorWaits: number): number | null {
+  return priorWaits >= 0 && priorWaits < HOST_WAIT_SCHEDULE_SECONDS.length ? HOST_WAIT_SCHEDULE_SECONDS[priorWaits]! : null;
+}
+
+export type HostWaitResult =
+  | { deferred: true; attempt: number; delaySeconds: number; alerted: boolean }
+  | { deferred: false; attempts: number };
+
+/** Yield a still-owned claim because its host (not the item) is unavailable.
+ * The task becomes queued again after a bounded backoff; it is never
+ * completed, and a run that keeps meeting the problem after the schedule is
+ * exhausted is left to the caller to block. The first wait for a host and
+ * issue in the alert window also records one host-level alert. */
+export async function deferWorkflowTaskForHost(input: {
+  taskId: string; runId: string; workerId: string; fencingToken: string;
+  issue: string; reason: string; host: string;
+}): Promise<HostWaitResult | null> {
+  return withClient(async client => {
+    await client.query("begin");
+    try {
+      const claim = await lockWorkflowTaskClaim(client, input, ['leased', 'running']);
+      if (!claim) { await client.query("rollback"); return null; }
+      const prior = Number((await client.query<{ n: number }>(
+        `select count(*)::int n from action_receipts where run_id=$1::uuid and action_type='stage_waiting_on_host' and target=$2`,
+        [input.runId, input.taskId])).rows[0]!.n);
+      const delaySeconds = hostWaitDelaySeconds(prior);
+      if (delaySeconds === null) { await client.query("rollback"); return { deferred: false, attempts: prior }; }
+      await client.query(
+        `update workflow_tasks set status='queued',started_at=null,finished_at=null,worker_id=null,lease_expires_at=null,
+           available_at=now()+($3::int * interval '1 second')
+         where id=$1::uuid and run_id=$2::uuid`, [input.taskId, input.runId, delaySeconds]);
+      await client.query(
+        `update workflow_runs set lease_owner=null,lease_expires_at=null
+         where id=$1::uuid and lease_owner=$2 and lease_epoch=$3::bigint
+           and not exists(select 1 from workflow_tasks sibling where sibling.run_id=$1::uuid and sibling.status in ('leased','running'))`,
+        [input.runId, input.workerId, claim.runLeaseEpoch]);
+      const reason = input.reason.replace(/\s+/gu, " ").slice(0, 1000);
+      await appendActionReceipt(client, { runId: input.runId, agentId: claim.agentId, actionType: "stage_waiting_on_host", target: input.taskId,
+        summary: `Waiting on host ${input.host} (${input.issue}); retry ${prior + 1} of ${HOST_WAIT_SCHEDULE_SECONDS.length} in ${delaySeconds}s.`,
+        metadata: JSON.stringify({ level: "host", issue: input.issue, host: input.host, attempt: prior + 1, delaySeconds, reason,
+          workerId: input.workerId, fencingToken: input.fencingToken }) });
+      const alertTarget = `${input.host}:${input.issue}`;
+      const recent = await client.query(
+        `select 1 from action_receipts where action_type='host_readiness_alert' and target=$1 and created_at>now()-($2::int * interval '1 hour') limit 1`,
+        [alertTarget, HOST_ALERT_WINDOW_HOURS]);
+      const alerted = recent.rowCount === 0;
+      if (alerted) await appendActionReceipt(client, { runId: input.runId, agentId: "workflow-orchestrator", actionType: "host_readiness_alert", target: alertTarget,
+        summary: `Host ${input.host} is not ready (${input.issue}); queued items wait and resume automatically.`,
+        metadata: JSON.stringify({ level: "host", issue: input.issue, host: input.host, reason }) });
+      await client.query("commit");
+      return { deferred: true, attempt: prior + 1, delaySeconds, alerted };
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    }
+  });
+}
+
 /** Relinquish one still-owned claim; a stale worker cannot release its successor. */
 export async function requeueClaimedWorkflowTask(input: {
   taskId: string; runId: string; workerId: string; fencingToken: string;

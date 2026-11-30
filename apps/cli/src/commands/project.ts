@@ -16,7 +16,8 @@ import { listProjectFileSummaries, listProjectStorageSummaries } from "../../../
 import { parsePositiveInteger } from "../numeric-options.js";
 import { resolveWorkflow } from "../reference-resolution.js";
 import { loadTemplateManifestEntries } from "../template-manifest.js";
-import { detectDefaultEnvironment, writeDefaultEnvironment } from "../lib/default-environment.js";
+import { detectDefaultEnvironment, planEnvironmentUpgrade, writeDefaultEnvironment, writeEnvironmentUpgrade } from "../lib/default-environment.js";
+import { admissionPreflight, formatAdmissionGaps } from "../../../../packages/run-environments/src/admission.js";
 import { assertFileReadAllowed } from "../../../../packages/local-tools/src/file-reader.js";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -276,6 +277,39 @@ export function registerProjectCommands(program: Command, ctx: CliContext): void
       } else {
         console.log("  npm run worker -- --limit 6");
       }
+    });
+
+  program
+    .command("project")
+    .description("Project maintenance commands")
+    .command("upgrade")
+    .description("Show, and with --write apply, the safe default environment setup for an existing project")
+    .option("-p, --project <dir>", "project directory", ".")
+    .option("--write", "apply the planned changes to .agent-workflow/project.yaml")
+    .option("--json", "print the plan as JSON")
+    .action(async (options: { project: string; write?: boolean; json?: boolean }) => {
+      const projectDir = path.resolve(process.cwd(), options.project);
+      const config = await loadProjectConfig(projectDir);
+      const before = await admissionPreflight(config, projectDir);
+      const plan = await planEnvironmentUpgrade(projectDir, {
+        readable: (relative) => { try { assertFileReadAllowed(relative, config); return true; } catch { return false; } }
+      });
+      if (options.write) await writeEnvironmentUpgrade(projectDir, plan);
+      const after = options.write && plan.changed ? await admissionPreflight(await loadProjectConfig(projectDir), projectDir) : undefined;
+      if (options.json) {
+        console.log(JSON.stringify({ projectDir, written: Boolean(options.write && plan.changed), changes: plan.changes, notes: plan.notes, gapsBefore: before.gaps, gapsAfter: after?.gaps }, null, 2));
+        return;
+      }
+      console.log(before.gaps.length ? formatAdmissionGaps(before.gaps, config.project.name) : "Admission preflight: no setup gaps.");
+      console.log("");
+      if (!plan.changes.length) console.log("No upgrade changes are needed.");
+      else {
+        console.log(`${options.write ? "Applied" : "Planned"} changes to .agent-workflow/project.yaml:`);
+        for (const change of plan.changes) console.log(`  - ${change}`);
+      }
+      for (const note of plan.notes) console.log(`Note: ${note}`);
+      if (!options.write && plan.changes.length) console.log(`\nDry run only. Apply with: npm run agentflow -- project upgrade --project ${JSON.stringify(projectDir)} --write`);
+      if (after) console.log(`\n${after.gaps.length ? formatAdmissionGaps(after.gaps, config.project.name) : "Admission preflight after upgrade: no setup gaps."}`);
     });
 
   program

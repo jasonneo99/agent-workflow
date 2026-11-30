@@ -176,3 +176,57 @@ export async function writeDefaultEnvironment(projectDir: string, environment: D
   raw.actions = actions;
   await fs.writeFile(configPath, YAML.stringify(raw), "utf8");
 }
+
+export interface EnvironmentUpgradePlan {
+  changes: string[];
+  notes: string[];
+  text: string;
+  changed: boolean;
+}
+
+/** Plan the opt-in upgrade of an existing project.yaml to the same safe
+ * default a new project gets. Unlike init, it never replaces the owner's
+ * policy: it adds a profile only when none is declared, enables repair
+ * commits, and appends missing allowed commands. Existing allowed commands,
+ * blocked commands, write paths and comments are kept. */
+export async function planEnvironmentUpgrade(projectDir: string, options: { platform?: string | null; readable?: ReadAllowed } = {}): Promise<EnvironmentUpgradePlan> {
+  const configPath = path.join(projectDir, ".agent-workflow", "project.yaml");
+  const before = await fs.readFile(configPath, "utf8");
+  const doc = YAML.parseDocument(before);
+  const changes: string[] = [];
+  const notes: string[] = [];
+  const raw = (doc.toJS() ?? {}) as { execution?: { environments?: unknown; repair_commits?: { enabled?: unknown } }; actions?: { allowed_commands?: unknown; blocked_commands?: unknown } };
+  const allowed = Array.isArray(raw.actions?.allowed_commands) ? (raw.actions!.allowed_commands as unknown[]).filter((value): value is string => typeof value === "string") : [];
+  const blocked = Array.isArray(raw.actions?.blocked_commands) ? (raw.actions!.blocked_commands as unknown[]).filter((value): value is string => typeof value === "string") : [];
+  const wanted = [...WORKFLOW_CAPABILITIES];
+  if (!raw.execution?.environments) {
+    const detected = await detectDefaultEnvironment(projectDir, options);
+    if (detected.ok) {
+      doc.setIn(["execution", "environments"], doc.createNode(detected.environment.environments));
+      changes.push(`add a native ${detected.environment.stack} environment profile (${detected.environment.profileName}) that runs ${detected.environment.testCommand} on this host's toolchain`);
+      wanted.push(...detected.environment.allowedCommands);
+    } else {
+      notes.push(detected.reason);
+    }
+  }
+  if (raw.execution?.repair_commits?.enabled !== true) {
+    doc.setIn(["execution", "repair_commits", "enabled"], true);
+    changes.push("set execution.repair_commits.enabled: true (local checkpoint commits; git push stays blocked)");
+  }
+  const blockedBy = (command: string) => blocked.find(pattern => new RegExp(`^${pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(command));
+  const additions = [...new Set(wanted)].filter(command => !allowed.includes(command));
+  for (const command of additions) {
+    const pattern = blockedBy(command);
+    if (pattern) { notes.push(`"${command}" is blocked by "${pattern}" in actions.blocked_commands; the upgrade leaves blocked commands to you.`); continue; }
+    if (!YAML.isSeq(doc.getIn(["actions", "allowed_commands"]))) doc.setIn(["actions", "allowed_commands"], doc.createNode([]));
+    (doc.getIn(["actions", "allowed_commands"]) as YAML.YAMLSeq).add(command);
+    changes.push(`allow ${command}`);
+  }
+  const text = changes.length ? doc.toString() : before;
+  return { changes, notes, text, changed: text !== before };
+}
+
+export async function writeEnvironmentUpgrade(projectDir: string, plan: EnvironmentUpgradePlan): Promise<void> {
+  if (!plan.changed) return;
+  await fs.writeFile(path.join(projectDir, ".agent-workflow", "project.yaml"), plan.text, "utf8");
+}

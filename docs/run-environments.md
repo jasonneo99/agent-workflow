@@ -48,6 +48,47 @@ and leaves the policy unchanged. An existing `project.yaml` is never rewritten
 unless `--force` replaces it. Declare a profile yourself as described below,
 for example a container profile with a pinned image.
 
+## Queue-time admission
+
+A new source-changing item for a project whose pipeline is required is
+checked when it is queued, not after a worker leases it. One check covers
+every preparation prerequisite:
+
+- the repair-commit capability (`execution.repair_commits.enabled` and the
+  exact `repair-checkpoint` allowlist entry);
+- a declared `execution.environments` profile;
+- the `environments` capability;
+- a literal, allowlisted behavioral test command for the default profile;
+- at least one `actions.allowed_write_paths` entry.
+
+If any is missing, the item is rejected with one message that lists every
+gap and the exact fix for each. Recovery and other internal callers keep their
+own admission rules.
+
+Host problems are not item problems. When preparation finds Docker
+unreachable or its context missing, the task waits on the host: it is queued
+again with a bounded backoff (1, 2, 5, 10 and 20 minutes, then every 30
+minutes, about 4.5 hours in all) and resumes automatically when the host
+answers. Each wait records a `stage_waiting_on_host` receipt, and the first
+wait for a host and issue in six hours records one `host_readiness_alert`.
+After the schedule is exhausted the item blocks with the host reason.
+
+## Upgrade an existing project
+
+Projects created before the default profile existed can opt in:
+
+```bash
+npm run agentflow -- project upgrade --project <dir>
+npm run agentflow -- project upgrade --project <dir> --write
+```
+
+Without `--write` it only prints the admission gaps and the planned changes.
+With `--write` it adds the native default profile when none is declared,
+enables repair commits, and appends the missing capability, readiness and test
+commands to `actions.allowed_commands`. It never removes or replaces an
+existing allowed command, blocked command, write path or comment, and it
+leaves a capability that `blocked_commands` blocks to the owner.
+
 ## Configure a profile
 
 Merge an `execution.environments` section into the project's existing

@@ -1,7 +1,7 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,
-  requeueClaimedWorkflowTask,
+  requeueClaimedWorkflowTask, deferWorkflowTaskForHost, hostWaitDelaySeconds, HOST_WAIT_SCHEDULE_SECONDS,
   requeueRunningWorkflowTasks, requeueExpiredWorkflowTaskLeases, startWorkflowTask,
   assertWorkflowTaskLease, renewWorkflowTaskLease
 } from "./workflow-task-authority.js";
@@ -1343,6 +1343,8 @@ export async function listProjectFileSummaries(input: {
 
 export interface CreateRunInput extends FreshRunFamilyInput {
   prepareOnly?: boolean;
+  /** New user items: reject a prepared source run whose project cannot pass preparation. */
+  admissionPreflight?: boolean;
   acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables">;
   projectName: string;
   projectRootUri: string;
@@ -1386,6 +1388,15 @@ export async function createWorkflowRun(input: CreateRunInput): Promise<{ projec
         input={...input,workflow,workflowHash:workflowDefinitionHash(workflow)};
       }
       const executionPipeline=pipelineContract(input.policySnapshot as ProjectConfig,input.workflow,installationRequired,input.prepareOnly===true);
+      // Queue-time admission: a prepared source run that cannot pass
+      // preparation is rejected now, with every project gap and its fix.
+      if(input.admissionPreflight===true&&executionPipeline.required&&executionPipeline.sourceChanges&&input.prepareOnly!==true&&input.policySnapshot){
+        const {projectAdmissionGaps,formatAdmissionGaps,AdmissionPreflightError}=await import('../../run-environments/src/admission.js');
+        const {projectConfigSchema}=await import('../../agent-registry/src/schemas.js');
+        const policy=projectConfigSchema.safeParse(input.policySnapshot);
+        const gaps=policy.success?projectAdmissionGaps(policy.data,input.projectRootUri):[];
+        if(gaps.length)throw new AdmissionPreflightError(formatAdmissionGaps(gaps,input.projectName),gaps);
+      }
       const hints=input.acceptanceRequirements?.sourcePaths??input.evaluationMetadata?.recoveryWritePaths??(input.evaluationMetadata?.taskGrant as {sourceWritePaths?:unknown}|undefined)?.sourceWritePaths;
       if(Array.isArray(hints)&&hints.length<=256&&hints.every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!value.startsWith('/')&&!/[\\*?\[\]{}\x00-\x1f]/u.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..')))executionPipeline.sourcePaths=[...new Set(hints)] as string[];
       const projectResult = await client.query<{ id: string }>(

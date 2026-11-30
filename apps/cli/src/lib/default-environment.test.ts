@@ -14,7 +14,8 @@ import { assertFileReadAllowed } from "../../../../packages/local-tools/src/file
 import { REPAIR_COMMIT_COMMAND, assertRepairCommitEnabled } from "../../../../packages/run-environments/src/repair-checkpoint.js";
 import { ENVIRONMENT_COMMAND, runEnvironmentsSchema } from "../../../../packages/run-environments/src/schema.js";
 import { pipelineEnvironmentPlans } from "../../../../packages/run-environments/src/workspace.js";
-import { detectDefaultEnvironment, hostEnvironmentPlatform, writeDefaultEnvironment } from "./default-environment.js";
+import { detectDefaultEnvironment, hostEnvironmentPlatform, planEnvironmentUpgrade, writeDefaultEnvironment, writeEnvironmentUpgrade } from "./default-environment.js";
+import { projectAdmissionGaps } from "../../../../packages/run-environments/src/admission.js";
 
 const templateConfig = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "templates", "project", ".agent-workflow", "project.yaml");
 
@@ -164,5 +165,42 @@ test("the template project with the default profile passes prepared-execution pl
     assert.deepEqual(own.actions.allowed_write_paths, before.actions.allowed_write_paths);
     assert.equal(raw.execution.pipeline.required, true, "other execution settings are kept");
     await assert.rejects(writeDefaultEnvironment(dir, result.environment), /already declares execution\.environments/u);
+  });
+});
+
+test("project upgrade merges the default into an existing project without removing its policy", async () => {
+  await withProject(nodeProject({ test: "node --test", build: "tsc" }), async (dir) => {
+    await mkdir(path.join(dir, ".agent-workflow"), { recursive: true });
+    const existing = "# Owner policy, kept by upgrade\nproject:\n  name: existing\n  autonomy: 2\nactions:\n  allowed_commands:\n    - npm run custom-check # owner command\n  blocked_commands:\n    - git push *\n  allowed_write_paths: [src, test]\n";
+    await writeFile(path.join(dir, ".agent-workflow", "project.yaml"), existing);
+    const plan = await planEnvironmentUpgrade(dir, { platform: "darwin/arm64" });
+    assert.ok(plan.changed);
+    assert.equal((await readFile(path.join(dir, ".agent-workflow", "project.yaml"), "utf8")), existing, "the plan alone writes nothing");
+    assert.match(plan.changes.join("\n"), /native node environment profile \(node-tests\)/u);
+    assert.match(plan.changes.join("\n"), /repair_commits\.enabled: true/u);
+    await writeEnvironmentUpgrade(dir, plan);
+    const text = await readFile(path.join(dir, ".agent-workflow", "project.yaml"), "utf8");
+    assert.match(text, /# Owner policy, kept by upgrade/u);
+    assert.match(text, /npm run custom-check # owner command/u);
+    const own = projectConfigSchema.parse(YAML.parse(text));
+    assert.deepEqual(own.actions.allowed_commands, ["npm run custom-check", ENVIRONMENT_COMMAND, REPAIR_COMMIT_COMMAND, "node --version", "npm test", "npm run build"]);
+    assert.deepEqual(own.actions.blocked_commands, ["git push *"]);
+    assert.deepEqual(own.actions.allowed_write_paths, ["src", "test"]);
+    assert.equal(own.execution.environments?.default_profile, "node-tests");
+    assert.deepEqual(projectAdmissionGaps(own, dir), []);
+    const again = await planEnvironmentUpgrade(dir, { platform: "darwin/arm64" });
+    assert.deepEqual(again.changes, []);
+    assert.equal(again.changed, false);
+  });
+});
+
+test("project upgrade leaves blocked capabilities and unsupported stacks to the owner", async () => {
+  await withProject({ "go.mod": "module example\n" }, async (dir) => {
+    await mkdir(path.join(dir, ".agent-workflow"), { recursive: true });
+    await writeFile(path.join(dir, ".agent-workflow", "project.yaml"), "project:\n  name: go\n  autonomy: 2\nexecution:\n  repair_commits:\n    enabled: true\nactions:\n  blocked_commands:\n    - npm run agentflow -- repair-checkpoint *\n");
+    const plan = await planEnvironmentUpgrade(dir, { platform: "darwin/arm64" });
+    assert.deepEqual(plan.changes, [`allow ${ENVIRONMENT_COMMAND}`]);
+    assert.match(plan.notes.join("\n"), /No Node \(package\.json\) or Python project was detected/u);
+    assert.match(plan.notes.join("\n"), /is blocked by "npm run agentflow -- repair-checkpoint \*"/u);
   });
 });
