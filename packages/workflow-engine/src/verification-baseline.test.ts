@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
-import { baselineBlockDetail, compareCommandWithBaseline, failureExcerpt, hasVerificationBaseline, verificationBaselineObservation, verificationBaselines,
+import { baselineBlockDetail, compareCommandWithBaseline, failureExcerpt, hasVerificationBaseline, preWriteBaselineCommands, verificationBaselineObservation, verificationBaselines,
   waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 
 const result = (commandLine: string, exitCode: number, stdout = ""): CommandExecutionResult =>
@@ -39,4 +39,14 @@ test("a repeated baseline failure is waived only beside a passing verification c
   assert.match(baselineBlockDetail([suite, later])!, /introduced or touched: tests\/test_app\.py::test_new; 1 other failure/u);
   assert.match(baselineBlockDetail([suite])!, /already failed before the change \(tests\/test_old\.py::test_flaky\); a project test-suite repair item/u);
   assert.equal(baselineBlockDetail([focused]), null);
+});
+
+test("a round that writes before any check runs its unbaselined declared verification first", () => {
+  const baseline = (commandLine: string) => ({ commandLine, exitCode: 1, timedOut: false, outputTruncated: false, failedTests: [], failureExcerpt: "" });
+  const input = { deferredCommands: ["npm test", "npm run lint", "git status", "npm  test"], declaredCommands: ["npm test", "npm run lint"],
+    baselines: [] as ReturnType<typeof baseline>[], runWrites: 0, isVerification: (command: string) => command !== "npm run lint" };
+  assert.deepEqual(preWriteBaselineCommands(input), ["npm test"], "declared, verification, not yet baselined, once");
+  assert.deepEqual(preWriteBaselineCommands({ ...input, baselines: [baseline("npm test")] }), [], "an existing baseline is not repeated");
+  assert.deepEqual(preWriteBaselineCommands({ ...input, runWrites: 1 }), [], "after a write the parent is no longer clean");
+  assert.deepEqual(preWriteBaselineCommands({ ...input, deferredCommands: [] }), []);
 });

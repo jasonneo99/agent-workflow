@@ -8,7 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
 import { failureFingerprint } from "../../run-environments/src/baseline-verification.js";
-import { baselineBlockDetail, compareCommandWithBaseline, hasVerificationBaseline, sameCommand, verificationBaselineObservation, verificationBaselines,
+import { baselineBlockDetail, compareCommandWithBaseline, hasVerificationBaseline, preWriteBaselineCommands, sameCommand, verificationBaselineObservation, verificationBaselines,
   waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 import { inspectStageWritePostimages, reconstructRunWriteFootprint } from "./continuation-ownership.js";
 import { acceptanceGate } from "../../storage/src/acceptance.js";
@@ -748,8 +748,24 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         let successfulCommandsThisRound = 0;
         const deferredCommands = (output.requestedFileWrites?.length ?? 0) > 0
           ? output.requestedCommands ?? [] : [];
+        // Pre-write baseline: when a repair executor stage would write before
+        // any check, its declared verification commands that have no baseline
+        // yet run once on the clean parent first. A failure there is tolerated
+        // (it precedes governed writes) and becomes the baseline; the deferred
+        // run after the writes is the real check.
+        const baselineFirst = deferredCommands.length && repairParent && stagePattern.type === "executor"
+          ? preWriteBaselineCommands({ deferredCommands, declaredCommands: declaredPipelineCommands,
+            baselines: verificationBaselines(actionResults, priorStageActionResults),
+            runWrites: (await reconstructRunWriteFootprint(task.runId, localProjectRootUri)).size,
+            isVerification: command => isVerificationCommand(command, project, { runId: task.runId, taskId: task.taskId, workflowId: task.workflowId, stageId: task.stageId }) })
+          : [];
+        if (baselineFirst.length) {
+          await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, actionType: "verification_baseline_scheduled", target: task.stageId,
+            summary: `Running ${baselineFirst.length} verification command(s) on the clean parent before the first write, to record a baseline.`,
+            artifactKind: "verification_baseline_scheduled", artifactContent: { commands: baselineFirst, grantsAdditionalAuthority: false } });
+        }
         const writeActionStart = actionResults.length;
-        if (deferredCommands.length) output = { ...output, requestedCommands: [] };
+        if (deferredCommands.length) output = { ...output, requestedCommands: baselineFirst };
         for (const commandLine of output.requestedCommands ?? []) {
           await assertLeaseOwned();
           let managedHashRead=false;

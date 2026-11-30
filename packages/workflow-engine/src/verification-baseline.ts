@@ -2,7 +2,9 @@
  *
  * A repair stage's first run of a verification command on its clean parent,
  * before any write in the run, is that command's baseline; it costs no extra
- * execution. A later failure of the same command is attributed to the item
+ * execution. When a round would write before any check, its declared
+ * verification commands run once on the clean parent first so a baseline
+ * still exists (preWriteBaselineCommands). A later failure of the same command is attributed to the item
  * only when it adds failures, or fails in a file the item touched. A command
  * whose failures all pre-date the item is waived from the completion gates
  * only when another verification command passed for the current source, so an
@@ -56,6 +58,22 @@ export function verificationBaselines(actionResults: readonly unknown[], priorAc
 
 export const hasVerificationBaseline = (baselines: readonly BaselineObservation[], commandLine: string) =>
   baselines.some(item => sameCommand(item.commandLine, commandLine));
+
+/** Declared verification commands to run on the clean parent before a
+ * round's first write: only while the run has written nothing, only commands
+ * the round would otherwise defer until after its writes, and only those
+ * without a baseline yet. Order follows the round's own command order. */
+export function preWriteBaselineCommands(input: { deferredCommands: readonly string[]; declaredCommands: readonly string[];
+  baselines: readonly BaselineObservation[]; runWrites: number; isVerification: (command: string) => boolean }): string[] {
+  if (input.runWrites > 0) return [];
+  const chosen: string[] = [];
+  for (const command of input.deferredCommands) {
+    if (!input.declaredCommands.some(declared => sameCommand(declared, command))) continue;
+    if (hasVerificationBaseline(input.baselines, command) || chosen.some(item => sameCommand(item, command))) continue;
+    if (input.isVerification(command)) chosen.push(command);
+  }
+  return chosen;
+}
 
 /** Compare a failed command with its baseline; undefined when there is none. */
 export function compareCommandWithBaseline(baselines: readonly BaselineObservation[], result: CommandExecutionResult, touchedFiles: readonly string[]): BaselineComparison | undefined {
