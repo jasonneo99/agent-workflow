@@ -142,7 +142,7 @@ import { parseBoundedPositiveInteger, parseDashboardRunLimit, parseNonNegativeIn
 import { type OrchestrationPlan, type OrchestrationStep, createOrchestrationPlan } from "../orchestration-plan.js";
 import { normalizeLookup, normalizeProviderRef, resolveAgent, resolveWorkflow } from "../reference-resolution.js";
 import { buildRunOutcomeContract } from "../run-outcome.js";
-import { probeWorkerProviderCapabilities, probeWorkerProviderExecution } from "../worker-provider-capabilities.js";
+import { dashboardWorkerProviderOptions, probeWorkerProviderCapabilities, probeWorkerProviderExecution } from "../worker-provider-capabilities.js";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWorkerIdentity } from "../../../../packages/workflow-engine/src/worker-identity.js";
@@ -6880,7 +6880,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       const workerLimit = parsePositiveInteger(input.workerLimit || "6", 6);
       const workerConcurrency = parseBoundedPositiveInteger(input.workerConcurrency || "1", 1, 16);
       const projectRootUri = input.project.trim() ? path.resolve(process.cwd(), input.project.trim()) : undefined;
-      const workerResult = await runWorkerOnce(workerLimit, { workerId: normalizeWorkerId("dashboard"), projectRootUri, concurrency: workerConcurrency });
+      // Same provider readiness gate as the supervised worker.
+      const workerResult = await runWorkerOnce(workerLimit, { workerId: normalizeWorkerId("dashboard"), projectRootUri, concurrency: workerConcurrency, ...(await dashboardWorkerProviderOptions()), workerPlatform: process.platform });
       return {
         ok: true,
         title: "Worker batch processed",
@@ -7365,7 +7366,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       };
     }
 
-    const workerResult = await runWorkerOnce(workerLimit, { workerId: normalizeWorkerId("dashboard"), projectRootUri: details.run.projectRootUri, concurrency: workerConcurrency });
+    // Same provider readiness gate as the supervised worker.
+    const workerResult = await runWorkerOnce(workerLimit, { workerId: normalizeWorkerId("dashboard"), projectRootUri: details.run.projectRootUri, concurrency: workerConcurrency, ...(await dashboardWorkerProviderOptions()), workerPlatform: process.platform });
     const updated = await getWorkflowRunDetails(runId);
     const completedTasks = updated.tasks.filter((task) => task.status === "completed").length;
     const failedTasks = updated.tasks.filter((task) => task.status === "failed").length;

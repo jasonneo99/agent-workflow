@@ -1665,6 +1665,7 @@ export async function queueWorkflow(ctx: CliContext, input: {
   }
   const run = await createWorkflowRun({
     admissionPreflight: true,
+    recurringBatchGuard: true,
     relatedRunId: input.relatedRunId,
     relatedRunReason: input.relatedRunReason,
     acceptanceRequirements,

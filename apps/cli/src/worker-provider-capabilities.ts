@@ -73,3 +73,23 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
     if (timer) clearTimeout(timer);
   }
 }
+
+let cachedCapabilities: { at: number; value: Promise<WorkerProviderCapabilities> } | undefined;
+
+/** The supervised worker's provider readiness check, shared by short-lived
+ * callers such as the dashboard's built-in worker. Results are reused for
+ * `ttlMs` so a page action does not re-run execution canaries each time. */
+export function cachedWorkerProviderCapabilities(ttlMs = 300_000, now = Date.now()): Promise<WorkerProviderCapabilities> {
+  if (!cachedCapabilities || now - cachedCapabilities.at >= ttlMs) {
+    const value = probeWorkerProviderCapabilities();
+    cachedCapabilities = { at: now, value };
+    value.catch(() => { if (cachedCapabilities?.value === value) cachedCapabilities = undefined; });
+  }
+  return cachedCapabilities.value;
+}
+
+/** Worker options that restrict a dashboard batch to providers ready on this host. */
+export async function dashboardWorkerProviderOptions(): Promise<{ providerIds: string[]; defaultProviderId: string }> {
+  const capabilities = await cachedWorkerProviderCapabilities();
+  return { providerIds: [...capabilities.ready], defaultProviderId: process.env.DEFAULT_MODEL_PROVIDER?.trim() || "mock" };
+}

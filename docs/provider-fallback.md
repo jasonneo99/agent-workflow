@@ -12,6 +12,37 @@ Failures are classified as `provider_outage`, `rate_limited`,
 advances to the next configured candidate. Authentication and configuration
 failures stop immediately and are never silently routed.
 
+An `unknown` failure that was not classified from a typed diagnostic is
+treated as possibly transient: it is retried once (never more, whatever
+`maxRetries` says) and counts toward this host's local circuit, so a provider
+that keeps failing the same unexplained way cools down on that host instead of
+being called for every item. The shared, account-wide availability record is
+not changed by unknown failures. Its message keeps a redacted excerpt of the
+underlying error (`Provider execution failed. Detail: ...`, at most 300
+characters, with credentials, tokens, long secrets, emails and host paths
+removed) so the receipt says what went wrong.
+
+Stage input larger than `AGENTFLOW_PROVIDER_MAX_INPUT_CHARS` characters of
+serialized input (default 1,000,000) fails as `input_too_large` before any
+provider is called. It is not retried or routed; narrow the task or source scope.
+
+The dashboard's built-in worker ("process" and run-and-watch actions) applies
+the same provider readiness check as the supervised worker: it only routes to
+providers whose readiness probe passed on this host. The probe result is reused
+for five minutes.
+
+### Recurring batches
+
+A recurring batch is the same workflow queued for the same project by the same
+requester and channel on consecutive days. When it ran on each of the previous
+two days and every run failed or blocked, new user items for that batch are
+refused at enqueue with the reason and the resume command, until a run of the
+batch completes or the owner runs:
+
+```bash
+npm run agentflow -- recurring-batch resume --project <dir> --workflow <id>
+```
+
 Account quota exhaustion is a visible policy condition. It advances only when
 `allowQuotaFallback` is explicitly true and the next candidate has both
 `fleetApproved: true` and a non-empty `dataPolicy`. This proves policy intent; it
@@ -25,7 +56,7 @@ AGENTFLOW_PROVIDER_FALLBACK_POLICY={"chains":{"openai":[{"provider":"local","mod
 fallback provider. The JSON policy controls execution failures. Circuit state is
 stored as metadata in `.agent-workflow/runtime/provider-circuits.json` by default;
 it contains provider/model labels, failure counts, and timestamps, never prompts,
-responses, credentials, or provider error bodies.
+responses, credentials, or provider error bodies. It is local to each host.
 
 Every attempt has a deterministic SHA-256 identity bound to run ID, task ID,
 provider, model, and bounded attempt number. Successful and failed `model_route`

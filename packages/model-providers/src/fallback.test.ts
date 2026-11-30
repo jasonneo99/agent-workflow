@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyProviderFailure, executeWithProviderFallback, ProviderExecutionError, resetProviderFallbackCircuits, type ProviderFallbackPolicy } from "./fallback.js";
+import { classifyProviderFailure, executeWithProviderFallback, ProviderExecutionError, redactProviderDetail, resetProviderFallbackCircuits, type ProviderFallbackPolicy } from "./fallback.js";
 import type { ModelProvider, StageExecutionInput } from "./types.js";
 
 const stageInput = { runId: "run-1", taskId: "task-1", workflowId: "build-feature", stageId: "build", agentId: "implementation-agent", modelTier: "standard" } as StageExecutionInput;
@@ -150,4 +150,49 @@ test("an open circuit skips the unhealthy provider during cooldown", async () =>
   await executeWithProviderFallback(config);
   await executeWithProviderFallback(config);
   assert.equal(primary.calls, 1);
+});
+
+test("an unclassified failure keeps a redacted detail, retries once and counts toward this host's circuit", async () => {
+  resetProviderFallbackCircuits();
+  // Synthetic credential-shaped value, assembled so no credential literal is stored.
+  const fakeKey = ["sk", "live_" + "A".repeat(8) + "1".repeat(8)].join("-");
+  const raw = Object.assign(new Error(`Unexpected end of JSON input at /Users/example/project/out.json for jane@example.com token=abc123 key ${fakeKey}`), { code: "ERR_PARSE" });
+  const classified = classifyProviderFailure(raw);
+  assert.equal(classified.kind, "unknown");
+  assert.equal(classified.transient, true);
+  assert.match(classified.message, /^Provider execution failed\. Detail: code ERR_PARSE; Unexpected end of JSON input at \[path\]/u);
+  assert.doesNotMatch(classified.message, /Users|example\.com|abc123|live_A/u);
+  assert.ok(classified.message.length < 360);
+
+  const primary = { calls: 0 };
+  const config = { providerId: "primary", stageInput, policy: policy({}, { maxRetries: 3, circuitFailureThreshold: 2 }),
+    providerFactory: (id: string) => failure(id, raw, primary), delay: async () => undefined, circuitStatePath: null };
+  await assert.rejects(executeWithProviderFallback(config), (error: unknown) => error instanceof ProviderExecutionError && error.kind === "unknown"
+    && error.attempts.length === 2 && /Detail: code ERR_PARSE/u.test(error.attempts[0]?.reason ?? ""));
+  assert.equal(primary.calls, 2, "one retry, not maxRetries");
+  // Two failures reach the threshold of 2: the next call is skipped during cooldown.
+  await assert.rejects(executeWithProviderFallback(config), (error: unknown) => error instanceof ProviderExecutionError && /cooling down/u.test(error.message));
+  assert.equal(primary.calls, 2);
+});
+
+test("redaction removes credentials, emails, long tokens and host paths", () => {
+  const redacted = redactProviderDetail("Authorization: Bearer abc.def ghp_abcdefghijkl password=hunter2 C:\\Users\\x\\a.txt ~/secrets/x " + "f".repeat(40));
+  assert.doesNotMatch(redacted, /abc\.def|ghp_|hunter2|Users|secrets|f{40}/u);
+  assert.equal(redactProviderDetail("word ".repeat(100)).length, 300);
+});
+
+test("oversized stage input fails before any provider call", async () => {
+  resetProviderFallbackCircuits();
+  const previous = process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS;
+  process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS = "10000";
+  try {
+    const calls = { calls: 0 };
+    await assert.rejects(executeWithProviderFallback({ providerId: "primary", stageInput: { ...stageInput, compiledBrief: "x".repeat(20_000) } as StageExecutionInput,
+      policy: policy({ primary: [{ provider: "backup" }] }), providerFactory: (id: string) => failure(id, new Error("unused"), calls), delay: async () => undefined, circuitStatePath: null }),
+    (error: unknown) => error instanceof ProviderExecutionError && error.kind === "input_too_large" && /over the 10000-character provider input limit/u.test(error.message)
+      && error.attempts.length === 1 && error.attempts[0]!.outcome === "skipped");
+    assert.equal(calls.calls, 0);
+  } finally {
+    if (previous === undefined) delete process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS; else process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS = previous;
+  }
 });

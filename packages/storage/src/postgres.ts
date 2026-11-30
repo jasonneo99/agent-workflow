@@ -1,5 +1,6 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
+export { recurringBatchPauseReason, resumeRecurringBatch, RecurringBatchPausedError } from "./recurring-batch-guard.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,
   requeueClaimedWorkflowTask, deferWorkflowTaskForHost, hostWaitDelaySeconds, HOST_WAIT_SCHEDULE_SECONDS,
@@ -1346,6 +1347,8 @@ export interface CreateRunInput extends FreshRunFamilyInput {
   prepareOnly?: boolean;
   /** New user items: reject a prepared source run whose project cannot pass preparation. */
   admissionPreflight?: boolean;
+  /** New user items: refuse a recurring batch paused after consecutive failed days. */
+  recurringBatchGuard?: boolean;
   acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables">;
   projectName: string;
   projectRootUri: string;
@@ -1397,6 +1400,12 @@ export async function createWorkflowRun(input: CreateRunInput): Promise<{ projec
         const policy=projectConfigSchema.safeParse(input.policySnapshot);
         const gaps=policy.success?projectAdmissionGaps(policy.data,input.projectRootUri):[];
         if(gaps.length)throw new AdmissionPreflightError(formatAdmissionGaps(gaps,input.projectName),gaps);
+      }
+      if(input.recurringBatchGuard===true&&input.prepareOnly!==true){
+        const {recurringBatchPauseReason,recurringBatchKey,RecurringBatchPausedError}=await import('./recurring-batch-guard.js');
+        const key={projectRootUri:input.projectRootUri,workflowId:input.workflow.id,requester:input.requester,requesterChannel:input.requesterChannel};
+        const paused=await recurringBatchPauseReason(client,key);
+        if(paused)throw new RecurringBatchPausedError(paused,recurringBatchKey(key));
       }
       const hints=input.acceptanceRequirements?.sourcePaths??input.evaluationMetadata?.recoveryWritePaths??(input.evaluationMetadata?.taskGrant as {sourceWritePaths?:unknown}|undefined)?.sourceWritePaths;
       if(Array.isArray(hints)&&hints.length<=256&&hints.every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!value.startsWith('/')&&!/[\\*?\[\]{}\x00-\x1f]/u.test(value)&&value.split('/').every(part=>part&&part!=='.'&&part!=='..')))executionPipeline.sourcePaths=[...new Set(hints)] as string[];

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProvider, StageExecutionInput, StageExecutionOutput } from "./types.js";
 
-export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "unknown";
+export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "unknown";
 export interface ProviderFallbackCandidate { provider: string; model?: string; fleetApproved?: boolean; dataPolicy?: string; }
 export interface ProviderFallbackAttempt { provider: string; model?: string; attempt: number; attemptId: string; latencyMs?: number; outcome: "completed" | "failed" | "skipped"; failureKind?: ProviderFailureKind; reason?: string; }
 export interface ProviderFallbackPolicy { chains: Record<string, ProviderFallbackCandidate[]>; maxRetries: number; circuitFailureThreshold: number; circuitCooldownMs: number; allowQuotaFallback: boolean; }
@@ -16,6 +16,9 @@ let circuitWrite = Promise.resolve();
 
 export class ProviderExecutionError extends Error {
   attempts: ProviderFallbackAttempt[] = [];
+  /** An unclassified failure that may be transient: retried once and counted
+   * toward this host's circuit. Typed diagnostics never set it. */
+  transient = false;
   constructor(public readonly kind: ProviderFailureKind, message: string, public readonly status?: number, public readonly code?: string) {
     super(message);
     this.name = "ProviderExecutionError";
@@ -47,7 +50,36 @@ export function classifyProviderFailure(error: unknown): ProviderExecutionError 
   if (status === 404 || /model.*(not found|unavailable|does not exist|unsupported)|deployment.*not found/.test(label)) return new ProviderExecutionError("model_unavailable", "Requested provider model is unavailable.", status, code);
   if (candidate?.retryable === true || (status !== undefined && status >= 500) || /econnreset|econnrefused|enotfound|etimedout|connection error|fetch failed|socket hang up|service unavailable/.test(label)) return new ProviderExecutionError("provider_outage", "Provider service is unavailable.", status, code);
   if (/required when default_model_provider|is not configured|required environment|missing configuration|unsupported provider adapter/.test(label)) return new ProviderExecutionError("configuration", "Provider configuration is incomplete.", status, code);
-  return new ProviderExecutionError("unknown", "Provider execution failed.", status, code);
+  // Keep a bounded, redacted excerpt of the underlying error so the receipt
+  // says what failed; secrets, credentials, emails and host paths are removed.
+  const rawCode = stringValue(candidate?.code ?? candidate?.error?.code ?? candidate?.error?.type);
+  const rawDetail = [rawCode ? `code ${rawCode}` : "", status !== undefined ? `status ${status}` : "", stringValue(candidate?.message ?? error)]
+    .filter(Boolean).join("; ");
+  const detail = redactProviderDetail(rawDetail);
+  const unknown = new ProviderExecutionError("unknown", `Provider execution failed.${detail ? ` Detail: ${detail}` : ""}`, status, code);
+  unknown.transient = true;
+  return unknown;
+}
+
+/** A bounded provider error excerpt without credentials, emails or host paths. */
+export function redactProviderDetail(value: string, maxLength = 300): string {
+  return value
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
+    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization|cookie|session)(["']?\s*[:=]\s*["']?)[^\s"',;]+/giu, "$1$2[redacted]")
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abprs])[-_][A-Za-z0-9_-]{6,}/gu, "[redacted]")
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/gu, "[redacted]")
+    .replace(/(?:[A-Za-z]:\\|~\/|\/(?:Users|home|private|var|tmp|opt|etc|root|Volumes|mnt|srv)\/)[^\s'"`)]*/gu, "[path]")
+    .replace(/\s+/gu, " ").trim().slice(0, maxLength);
+}
+
+/** Provider input budget in characters of serialized stage input. */
+export function providerInputCharacterLimit(): number {
+  return boundedInteger(process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS, 1_000_000, 10_000, 20_000_000);
+}
+
+function serializedInputSize(input: StageExecutionInput): number {
+  try { return JSON.stringify(input, (key, value) => key === "abortSignal" ? undefined : value)?.length ?? 0; } catch { return 0; }
 }
 
 const codexDiagnosticCategories = new Set(["spawn_unavailable", "timeout", "output_limit", "authentication", "account_quota", "rate_limited", "model_unavailable", "configuration", "transport", "service_unavailable", "schema_or_usage", "process_exit"]);
@@ -109,6 +141,15 @@ export async function executeWithProviderFallback(input: {
   const candidates = uniqueCandidates([{ provider: input.providerId,model:input.stageInput.modelOverride }, ...(policy.chains[input.providerId] ?? policy.chains["*"] ?? [])]);
   const attempts: ProviderFallbackAttempt[] = [];
   let lastError: ProviderExecutionError | undefined;
+  // Oversized input fails before any provider call: retrying or falling back
+  // cannot help, and the owner needs to know what to shrink.
+  const inputLimit = providerInputCharacterLimit();
+  const inputSize = serializedInputSize(input.stageInput);
+  if (inputSize > inputLimit) {
+    const failure = new ProviderExecutionError("input_too_large", `Stage input is ${inputSize} characters, over the ${inputLimit}-character provider input limit; `
+      + "narrow the task or its source scope, or raise AGENTFLOW_PROVIDER_MAX_INPUT_CHARS on this host. No provider was called.");
+    throw attachAttempts(failure, [attemptRecord(input.stageInput, candidates[0]!, 0, "skipped", "input_too_large", failure.message)]);
+  }
 
   for (const [candidateIndex, candidate] of candidates.entries()) {
     if (lastError?.kind === "account_quota" && (!policy.allowQuotaFallback || !candidate.fleetApproved || !candidate.dataPolicy)) {
@@ -158,8 +199,11 @@ export async function executeWithProviderFallback(input: {
         lastError = failure;
         if (failure.kind === "authentication" || failure.kind === "configuration") throw attachAttempts(failure, attempts);
         const state = circuits.get(circuitKey) ?? { failures: 0 };
-        const retryable = failure.kind === "provider_outage" || failure.kind === "rate_limited";
-        if (retryable || failure.kind === 'account_quota') {
+        // An unclassified failure gets one retry and counts toward this
+        // host's circuit (the shared account-wide availability is unchanged).
+        const transientUnknown = failure.kind === "unknown" && failure.transient;
+        const retryable = failure.kind === "provider_outage" || failure.kind === "rate_limited" || (transientUnknown && retry === 0);
+        if (retryable || transientUnknown || failure.kind === 'account_quota') {
           state.failures += 1;
           state.failureKind=failure.kind;
           if (failure.kind === 'account_quota' || state.failures >= policy.circuitFailureThreshold) state.openedAt = now();

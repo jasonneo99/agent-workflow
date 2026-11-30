@@ -4,7 +4,7 @@ import type { DashboardProjectAliasMergePlan, OnboardingResult, ProjectDiscovery
 import { writeProjectBundleState } from "../lib/builders-bundle.js";
 import { discoverProjectRoadmap, publishRoadmapSnapshotIfChanged } from "../lib/builders-learning.js";
 import { adoptDiscoveredProjects, analyzeProjectForOnboarding, buildDashboardProjectAliasMergePlan, discoverLocalProjects, ensureConfiguredRoadmapPath, ensureProjectNameFromFolder, formatDiscoveryAdoptionResult, loadDashboardProjectIdentityGroups, parseSpotlightMode, splitCommaList, writeOnboardingFiles } from "../lib/builders-project.js";
-import { buildReusePlanForTask, exists, loadAgentsForProject, loadSourceSummaries, pathExists, selectWorkflowAgents } from "../lib/builders-shared.js";
+import { buildReusePlanForTask, exists, loadAgentsForProject, loadSourceSummaries, pathExists, resolveDefaultRequester, resolveDefaultRequesterChannel, selectWorkflowAgents } from "../lib/builders-shared.js";
 import { loadAgents, loadProjectConfig, loadWorkflows } from "../../../../packages/agent-registry/src/loaders.js";
 import { type IdeClient, buildIdeConfigSnippet, mergeIdeConfig } from "../../../../packages/ide-onboarding/src/index.js";
 import { providerFromEnv } from "../../../../packages/model-providers/src/index.js";
@@ -12,7 +12,7 @@ import { resolveExecutionPolicy } from "../../../../packages/policy-engine/src/i
 import { type GovernedReusePlan } from "../../../../packages/reuse-engine/src/index.js";
 import { resolveContainedProjectPath } from "../../../../packages/roadmap/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
-import { listProjectFileSummaries, listProjectStorageSummaries } from "../../../../packages/storage/src/postgres.js";
+import { listProjectFileSummaries, listProjectStorageSummaries, resumeRecurringBatch } from "../../../../packages/storage/src/postgres.js";
 import { parsePositiveInteger } from "../numeric-options.js";
 import { resolveWorkflow } from "../reference-resolution.js";
 import { loadTemplateManifestEntries } from "../template-manifest.js";
@@ -310,6 +310,28 @@ export function registerProjectCommands(program: Command, ctx: CliContext): void
       for (const note of plan.notes) console.log(`Note: ${note}`);
       if (!options.write && plan.changes.length) console.log(`\nDry run only. Apply with: npm run agentflow -- project upgrade --project ${JSON.stringify(projectDir)} --write`);
       if (after) console.log(`\n${after.gaps.length ? formatAdmissionGaps(after.gaps, config.project.name) : "Admission preflight after upgrade: no setup gaps."}`);
+    });
+
+  program
+    .command("recurring-batch")
+    .description("Recurring batch maintenance")
+    .command("resume")
+    .description("Let a recurring batch that was paused after consecutive failed days queue items again")
+    .requiredOption("-p, --project <dir>", "project directory, as registered")
+    .requiredOption("-w, --workflow <id>", "workflow id of the batch")
+    .option("--requester <name>", "requester of the batch (defaults to this CLI's requester)")
+    .option("--channel <channel>", "requester channel of the batch (defaults to this CLI's channel)")
+    .option("--reason <text>", "why the batch can run again")
+    .action(async (options: { project: string; workflow: string; requester?: string; channel?: string; reason?: string }) => {
+      const result = await resumeRecurringBatch({ projectRootUri: path.resolve(process.cwd(), options.project), workflowId: options.workflow,
+        requester: options.requester ?? resolveDefaultRequester(), requesterChannel: options.channel ?? resolveDefaultRequesterChannel(),
+        actor: options.requester ?? resolveDefaultRequester() ?? os.userInfo().username, reason: options.reason });
+      if (!result.runId) {
+        console.error("No run of that batch exists for this project, workflow and requester; nothing was resumed.");
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`Resumed the recurring ${options.workflow} batch; the receipt is on run ${result.runId}. New items may be queued again.`);
     });
 
   program
