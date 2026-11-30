@@ -304,7 +304,17 @@ export function registerStorageCommands(program: Command, ctx: CliContext): void
         return;
       }
 
-      await migrateStorage();
+      try {
+        await migrateStorage();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/lock timeout|could not obtain lock|lock_not_available|deadlock detected/iu.test(message)) throw error;
+        // Running services hold locks on the tables a migration alters.
+        console.error(`Storage migration waited too long for a table lock: ${message}`);
+        console.error("Every migration step is additive and safe to repeat. Stop the services (npm run dev:agentflow:stop), run npm run migrate-storage again, then start them (npm run dev:agentflow). Retrying while they run usually works too.");
+        process.exitCode = 1;
+        return;
+      }
       console.log(options.postgresOnly ? "Postgres storage migrations applied." : "Storage migrations applied.");
     });
 

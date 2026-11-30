@@ -26,6 +26,11 @@ npm run validate
 npm run bundle-manifest
 ```
 
+`migrate-storage` is additive and safe to repeat. If it stops with a lock
+timeout, running services are holding the tables it alters: stop them
+(`npm run dev:agentflow:stop`), run it again, then start them
+(`npm run dev:agentflow`). A plain retry usually works as well.
+
 The default first-run provider should be `mock`:
 
 ```env
