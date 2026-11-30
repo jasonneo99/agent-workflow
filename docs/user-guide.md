@@ -970,6 +970,14 @@ Resolving a task resumes every attached run that is still blocked or failed
 The next block with the same cause opens a new task. The tables are created by
 `npm run migrate-storage`; until it runs, nothing is attached.
 
+When PostgreSQL aborts a transaction as a deadlock (SQLSTATE 40P01), one
+redacted line is appended to `.agent-workflow/reports/deadlocks.jsonl`
+(gitignored; `AGENTFLOW_DEADLOCK_LOG` overrides the path): the time, the code
+path that ran the transaction, the aborted statement, the sessions named in the
+lock cycle and any lock waits seen just after. Literal values, ids, paths and
+addresses are removed. `/stuck-items` shows how many were captured in the last
+24 hours, and `/api/stuck-items` includes the most recent records.
+
 Some holds clear on their own. When preparing a stage meets another owner's
 work intent, the stage is requeued to run just after that intent expires; a
 busy database or Git lock is retried after 30, 60 and 120 seconds. Each try

@@ -1,5 +1,8 @@
 import pg from "pg";
 
+import { appendDeadlockCapture, buildDeadlockCapture, deadlockPids, LOCK_SNAPSHOT_SQL } from "./deadlock-capture.js";
+import { isDeadlockError } from "./deadlock-retry.js";
+
 const { Pool } = pg;
 const pools = new Map<string, pg.Pool>();
 
@@ -24,10 +27,39 @@ export async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Prom
     pools.set(connectionString, pool);
   }
   const client = await pool.connect();
+  // Remember which statement PostgreSQL aborted for a deadlock, for capture.
+  let abortedStatement: string | null = null;
+  const query = client.query;
+  client.query = function (this: unknown, ...args: unknown[]) {
+    const result = (query as (...values: unknown[]) => unknown).apply(client, args);
+    if (result && typeof (result as Promise<unknown>).catch === "function") (result as Promise<unknown>).catch((error: unknown) => {
+      if (isDeadlockError(error)) abortedStatement = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | null)?.text ?? null;
+    });
+    return result;
+  } as typeof client.query;
   try {
     return await fn(client as unknown as pg.Client);
+  } catch (error) {
+    if (isDeadlockError(error)) await captureDeadlock(error, new Error("deadlock capture").stack, pool, abortedStatement);
+    throw error;
   } finally {
+    client.query = query;
     client.release();
+  }
+}
+
+/** Append a redacted deadlock record (see deadlock-capture.ts). Never throws
+ * and never waits more than two seconds for the lock snapshot. */
+async function captureDeadlock(error: unknown, stack: string | undefined, pool: pg.Pool, abortedStatement: string | null): Promise<void> {
+  try {
+    const details = error as { message?: string; detail?: string; hint?: string; where?: string };
+    const snapshot = () => Promise.race([
+      pool.query(LOCK_SNAPSHOT_SQL, [deadlockPids(details.detail)]).then(result => result.rows as Array<Record<string, unknown>>),
+      new Promise<Array<Record<string, unknown>>>(resolve => { setTimeout(() => resolve([]), 2000).unref(); })
+    ]);
+    await appendDeadlockCapture(await buildDeadlockCapture(details, stack, snapshot, new Date(), abortedStatement));
+  } catch {
+    // Capture is diagnostic only; the original error is rethrown unchanged.
   }
 }
 

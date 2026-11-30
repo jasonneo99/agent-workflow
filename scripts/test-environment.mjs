@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parse } from "dotenv";
 
@@ -17,3 +18,5 @@ export function loadTestDatabaseEnvironment(root, env = process.env) {
 }
 
 loadTestDatabaseEnvironment(process.cwd());
+// Deadlocks provoked by tests must not count on the live dashboard.
+process.env.AGENTFLOW_DEADLOCK_LOG ??= os.devNull;

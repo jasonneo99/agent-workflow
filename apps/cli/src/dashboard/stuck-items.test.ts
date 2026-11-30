@@ -18,6 +18,8 @@ test("the stuck-items page labels levels, escapes recorded text and offers no ac
   assert.match(html, /&lt;script&gt;/u);
   assert.doesNotMatch(html, /<form|<button|method="post"/iu);
   assert.match(renderStuckItemsHtml([], 72), /No stuck items\./u);
+  assert.match(renderStuckItemsHtml([], 72, undefined, { total: 5, last24h: 2 }), /<strong>2<\/strong><span>Deadlocks captured \(24h\) · 5 in log<\/span>/u);
+  assert.doesNotMatch(renderStuckItemsHtml([], 72), /Deadlocks captured/u);
 });
 
 test("the triage section is a dry run with CLI apply commands and none for needs-you groups", () => {
