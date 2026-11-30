@@ -214,9 +214,12 @@ export function recordFixItem(items: FixItem[], result: CaseResult, projectPath:
     if (!existing.cases.includes(ck)) existing.cases.push(ck);
     return existing.id;
   }
-  const fix = result.level === "project"
-    ? `Fix this project: ${cause}. Run \`npm run agentflow -- project upgrade --project ${JSON.stringify(projectPath)}\` to list setup gaps, fix the named one in the real project, then close this item with \`npm run agentflow -- test-loop fix close <id>\`.`
-    : `Code or task problem in ${ck}: ${cause}. Inspect the case evidence, fix it in the real project by hand if it is a real bug, then close this item with \`npm run agentflow -- test-loop fix close <id>\`.`;
+  const said = cause.replace(/\.+$/u, "");
+  const fix = result.gate === "approval-required"
+    ? `Fix this project's approval policy: ${said}. Nobody can approve inside a test-loop case. If the action is safe to run unattended, set \`actions.auto_approve_max_risk\` (for example \`low\` for read-only and test commands) or add an \`actions.approval_rules\` entry for it in the real project's .agent-workflow/project.yaml; then close this item with \`npm run agentflow -- test-loop fix close <id>\`.`
+    : result.level === "project"
+    ? `Fix this project: ${said}. Run \`npm run agentflow -- project upgrade --project ${JSON.stringify(projectPath)}\` to list setup gaps, fix the named one in the real project, then close this item with \`npm run agentflow -- test-loop fix close <id>\`.`
+    : `Code or task problem in ${ck}: ${said}. Inspect the case evidence, fix it in the real project by hand if it is a real bug, then close this item with \`npm run agentflow -- test-loop fix close <id>\`.`;
   const id = `fix-${short({ key, at: now.toISOString(), nonce: randomUUID() })}`;
   items.push({ id, key, level: result.level, project: result.project, cause, fix: fix.replace("<id>", id), status: "open", openedAt: now.toISOString(), occurrences: 1, cases: [ck] });
   return id;
@@ -244,7 +247,9 @@ export function classifyCase(input: { runStatus: string | null; timedOut: boolea
   if (input.harnessError) return { outcome: "harness-error", gate: "harness", level: null, reason: input.harnessError.slice(0, 500) };
   if (input.costCapped) return { outcome: "cost-capped", gate: "spend-cap", level: null, reason: "Stopped at the per-run spend cap." };
   if (input.runStatus === "completed") return { outcome: "passed", gate: null, level: null, reason: null };
-  if (input.pendingApprovals > 0) return { outcome: "blocked", gate: "approval-required", level: "item", reason: input.blockReason ?? `${input.pendingApprovals} approval(s) pending.` };
+  // Nobody can approve inside a throwaway case, so a held approval is a project
+  // policy gap: the project's config does not let that action run unattended.
+  if (input.pendingApprovals > 0) return { outcome: "blocked", gate: "approval-required", level: "project", reason: input.blockReason ?? `${input.pendingApprovals} approval(s) pending.` };
   if (input.timedOut) return { outcome: "timed-out", gate: "timeout", level: classifyBlockLevel(input.blockReason, input.markers), reason: input.blockReason ?? "The case did not finish within its timeout." };
   const reason = input.blockReason ?? `Run ended ${input.runStatus ?? "without a status"}.`;
   return { outcome: input.runStatus === "blocked" ? "blocked" : "failed", gate: gateName(reason), level: classifyBlockLevel(reason, input.markers), reason: reason.slice(0, 500) };

@@ -61,6 +61,12 @@ test("fix items: none for host problems, one per project cause, one per case cau
   assert.equal(items.length, 1);
   assert.deepEqual(items[0]!.cases, ["alpha/answer-question", "alpha/review-pr"]);
   assert.match(items[0]!.fix, /project upgrade --project/u);
+  assert.doesNotMatch(items[0]!.fix, /\.\./u, "a cause's own full stop is not doubled");
+  const policy = recordFixItem([], result({ outcome: "blocked", gate: "approval-required", level: "project", reason: "Approval required for local_command: git show --stat HEAD" }), "/synthetic/alpha");
+  assert.ok(policy);
+  const approvalItems: Parameters<typeof recordFixItem>[0] = [];
+  recordFixItem(approvalItems, result({ outcome: "blocked", gate: "approval-required", level: "project", reason: "Approval required for local_command: git show --stat HEAD" }), "/synthetic/alpha");
+  assert.match(approvalItems[0]!.fix, /approval policy: .*git show.*auto_approve_max_risk.*approval_rules/u);
   const code = recordFixItem(items, result({ outcome: "failed", level: "item", reason: "Verification command failed: npm test (exit code 1)" }), "/synthetic/alpha");
   assert.notEqual(code, project);
   assert.equal(items.length, 2);
@@ -78,6 +84,8 @@ test("cases are classified by the gate that stopped them", () => {
     { outcome: "blocked", gate: "environment", level: "host", reason: "failed to connect to the docker API" });
   assert.equal(classifyCase({ runStatus: "running", timedOut: false, costCapped: true, blockReason: null, markers: [], pendingApprovals: 0 }).gate, "spend-cap");
   assert.equal(classifyCase({ runStatus: "blocked", timedOut: false, costCapped: false, blockReason: null, markers: [], pendingApprovals: 2 }).gate, "approval-required");
+  const held = classifyCase({ runStatus: "running", timedOut: false, costCapped: false, blockReason: "Approval required for local_command: git show --stat HEAD", markers: [], pendingApprovals: 1 });
+  assert.deepEqual(held, { outcome: "blocked", gate: "approval-required", level: "project", reason: "Approval required for local_command: git show --stat HEAD" });
   assert.equal(classifyCase({ runStatus: null, timedOut: false, costCapped: false, harnessError: "clone failed", blockReason: null, markers: [], pendingApprovals: 0 }).outcome, "harness-error");
 });
 

@@ -128,7 +128,9 @@ export async function runTestLoopCase(rootDir: string, config: TestLoopConfig, r
       "--out", path.join(workDir, "exports")], timeoutMs + 120_000, child => {
       watchdog = setInterval(() => { void (async () => {
         try {
-          if ((await caseCost(fixture!)).total > request.budgetUsd) { costCapped = true; stop(child); }
+          if ((await caseCost(fixture!)).total > request.budgetUsd) { costCapped = true; stop(child); return; }
+          // Nobody can approve inside the case; stop instead of waiting out the timeout.
+          if (await pendingApprovalCount(fixture!) > 0) stop(child);
         } catch { /* The next poll retries. */ }
       })(); }, 5000);
     });
@@ -157,6 +159,10 @@ export async function runTestLoopCase(rootDir: string, config: TestLoopConfig, r
   }
 }
 
+export async function pendingApprovalCount(client: Pick<pg.ClientBase, "query">): Promise<number> {
+  return Number((await client.query<{ n: string }>("select count(*)::text n from action_approvals where status='pending'")).rows[0]?.n ?? 0);
+}
+
 export async function caseCost(client: Pick<pg.ClientBase, "query">): Promise<{ total: number; providers: string[] }> {
   const row = (await client.query<{ total: string | null; providers: string[] | null }>(
     `select coalesce(sum((content->'usage'->>'costUsd')::numeric),0)::text total,
@@ -181,7 +187,9 @@ export async function collectEvidence(client: Pick<pg.ClientBase, "query">): Pro
      where run_id=$1 and action_type in ('stage_blocked','stage_failed') order by created_at desc, id desc limit 1`, [run.id])).rows[0]?.reason ?? null;
   const markers = (await client.query<{ action_type: string }>(
     `select distinct action_type from action_receipts where run_id=$1 and action_type in ('stage_waiting_on_host','host_readiness_alert','preexisting_test_failures','project_test_suite_repair_needed')`, [run.id])).rows.map(row => row.action_type);
-  const pendingApprovals = Number((await client.query<{ n: string }>("select count(*)::text n from action_approvals where run_id=$1 and status='pending'", [run.id])).rows[0]?.n ?? 0);
-  return { runStatus: run.status, blockReason: reason, markers, pendingApprovals,
+  const pending = (await client.query<{ action_type: string; target: string }>(
+    "select action_type, target from action_approvals where run_id=$1 and status='pending' order by created_at, id", [run.id])).rows;
+  const approvalReason = pending.length ? `Approval required for ${pending.slice(0, 3).map(row => `${row.action_type}: ${row.target.slice(0, 160)}`).join("; ")}${pending.length > 3 ? ` (+${pending.length - 3} more)` : ""}` : null;
+  return { runStatus: run.status, blockReason: reason ?? approvalReason, markers, pendingApprovals: pending.length,
     stateMs: { total: Number(run.total_ms), queued: stages.reduce((total, stage) => total + stage.queuedMs, 0), running: stages.reduce((total, stage) => total + stage.runningMs, 0) }, stages };
 }
