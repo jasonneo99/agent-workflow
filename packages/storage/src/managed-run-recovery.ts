@@ -33,3 +33,15 @@ export async function assertGenericRunRecoveryAllowed(c:Pick<Client,'query'>,run
  or (select count(*) from bounded)>=1001 limit 1`,[runId])).rowCount;
  if(protectedRun)throw new PartnerManagedRunRecoveryError(operation);
 }
+
+/** True when generic lifecycle commands (dismiss, resume, …) are refused for
+ * this run because a Queue Partner coordinator manages it. Read-only. */
+export async function isPartnerManagedRun(c:Pick<Client,'query'>,runId:string):Promise<boolean>{
+ try{await assertGenericRunRecoveryAllowed(c,runId,'dismiss');return false;}
+ catch(error){if(error instanceof PartnerManagedRunRecoveryError)return true;throw error;}
+}
+
+export async function runIsPartnerManaged(runId:string):Promise<boolean>{
+ const {withClient}=await import('./client.js');
+ return withClient(c=>isPartnerManagedRun(c,runId));
+}

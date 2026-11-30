@@ -1,6 +1,8 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
 export { DEADLOCK_DETECTED, isDeadlockError, withDeadlockRetry } from "./deadlock-retry.js";
+export { withdrawRunAsOperator, WITHDRAW_RUN_CONFIRMATION } from "./operator-run-withdrawal.js";
+export { isPartnerManagedRun, runIsPartnerManaged, PartnerManagedRunRecoveryError } from "./managed-run-recovery.js";
 export { attachProjectFixTask, listProjectFixTasks, resolveProjectFixTask, type ProjectFixTask } from "./project-fix-tasks.js";
 export { blockOrDeferWorkflowTask, retryableHold, exhaustedHoldMessage, RETRY_LIMITS } from "./task-retry.js";
 export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";

@@ -15,7 +15,7 @@ import { formatObservabilityReport } from "../../../../packages/observability/sr
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
 import { buildTriageProposal, applyTriageGroup, OBSOLETE_AFTER_DAYS } from "../../../../packages/storage/src/stuck-triage.js";
-import { acquireWorkIntent, dismissFailedWorkflowRun, listProjectFixTasks, resolveProjectFixTask, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
+import { acquireWorkIntent, dismissFailedWorkflowRun, runIsPartnerManaged, PartnerManagedRunRecoveryError, withdrawRunAsOperator, listProjectFixTasks, resolveProjectFixTask, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
 import { authorizeCoordinatorHistoryAction, COORDINATOR_HISTORY_ARCHIVE_CONFIRMATION, COORDINATOR_HISTORY_RESTORE_CONFIRMATION, prepareCoordinatorHistoryAction } from "../../../../packages/storage/src/coordinator-history-archive.js";
 import { buildWorkflowGraphReport, formatWorkflowGraphReport } from "../../../../packages/workflow-inspector/src/index.js";
 import { type RunEta, estimateRunEta } from "../dashboard/run-eta.js";
@@ -976,8 +976,15 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
       if (options.apply) {
         if (!options.confirm) throw new Error("--apply needs --confirm <digest> from the preview.");
         const result = await applyTriageGroup(proposal, { groupId: options.apply, confirm: options.confirm, actor: options.actor }, {
-          requeue: async (runId, reason) => { const done = await resumeWorkflowRunFromCheckpoint({ runId, actor: options.actor, reason, includeFailed: true }); return done.requeuedTasks > 0 || Boolean(done.replacementRunId); },
-          dismiss: (runId, reason) => dismissFailedWorkflowRun({ runId, actor: options.actor, reason })
+          requeue: async (runId, reason) => {
+            if (await runIsPartnerManaged(runId)) throw new Error(`Partner-managed: requeue it through its coordinator, or withdraw it with \`npm run agentflow -- withdraw ${runId} --yes\`.`);
+            const done = await resumeWorkflowRunFromCheckpoint({ runId, actor: options.actor, reason, includeFailed: true }); return done.requeuedTasks > 0 || Boolean(done.replacementRunId);
+          },
+          // Partner-managed coordinator runs refuse generic dismissal; the
+          // authorized, history-preserving close for them is a direct withdrawal.
+          dismiss: async (runId, reason) => await runIsPartnerManaged(runId)
+            ? Boolean(await withdrawRunAsOperator({ runId, actor: options.actor, instruction: reason }))
+            : dismissFailedWorkflowRun({ runId, actor: options.actor, reason })
         });
         console.log(options.json ? JSON.stringify(result, null, 2) : `Group ${result.groupId} (${result.action}): applied ${result.applied.length}, skipped ${result.skipped.length}.${result.skipped.map(item => `\n- ${item.runId}: ${item.reason}`).join("")}`);
         return;
@@ -989,6 +996,8 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         console.log(`  Cause: ${group.cause}`);
         console.log(`  Why: ${group.rationale}`);
         console.log(`  Fix: ${group.fix}`);
+        const managed = (await Promise.all(group.runIds.map(runId => runIsPartnerManaged(runId)))).filter(Boolean).length;
+        if (managed) console.log(`  Partner-managed: ${managed} of ${group.count}. ${group.action === "dismiss-obsolete" ? "Applying withdraws these instead of dismissing them (history is kept)." : `Generic requeue is refused for these; close them with \`npm run agentflow -- withdraw <run-id> --yes\`.`}`);
         if (group.action !== "needs-you") console.log(`  Apply: npm run agentflow -- stuck-triage --apply ${group.groupId} --confirm ${group.confirmDigest}`);
         console.log(`  Runs: ${group.runIds.join(" ")}`);
       }
@@ -1028,6 +1037,28 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
       console.log(`Resolved ${result.taskId}: resumed ${result.resumed.length}, skipped ${result.skipped.length}.`
         + result.resumed.map(item => `\n- ${item.runId}: ${item.outcome}`).join("") + result.skipped.map(item => `\n- ${item.runId}: skipped (${item.reason})`).join(""));
       if (result.resumed.length) console.log("npm run worker -- --limit 6");
+    });
+
+  program
+    .command("withdraw")
+    .description("Withdraw failed or blocked runs from queue views as a direct human, keeping all history; also closes Partner-managed coordinator runs")
+    .argument("<run-ids...>", "one or more workflow run ids")
+    .option("--reason <text>", "instruction recorded with the withdrawal", "Withdrawn from CLI without accepting it.")
+    .option("--actor <name>", "person withdrawing", process.env.AGENTFLOW_REQUESTER ?? process.env.USER ?? "cli")
+    .option("--yes", "confirm withdrawal of these exact unsuccessful runs")
+    .action(async (runIds: string[], options: { reason: string; actor: string; yes?: boolean }) => {
+      if (!options.yes) { console.error("Add --yes to confirm withdrawing these exact unsuccessful runs. Nothing was changed."); process.exitCode = 1; return; }
+      let failed = 0;
+      for (const runId of runIds) {
+        try {
+          await withdrawRunAsOperator({ runId, actor: options.actor, instruction: options.reason });
+          console.log(`Withdrew ${runId}. History, status and receipts are kept; no acceptance or execution authority was granted.`);
+        } catch (error) {
+          failed += 1;
+          console.error(`Could not withdraw ${runId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (failed) process.exitCode = 1;
     });
 
   program
@@ -1099,7 +1130,15 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         process.exitCode = 1;
         return;
       }
-      const ok = await dismissFailedWorkflowRun({ runId, actor: options.actor, reason: options.reason });
+      let ok: boolean;
+      try {
+        ok = await dismissFailedWorkflowRun({ runId, actor: options.actor, reason: options.reason });
+      } catch (error) {
+        if (!(error instanceof PartnerManagedRunRecoveryError)) throw error;
+        console.error(`Run ${runId} is Partner-managed coordinator work, which generic dismiss may not close. Withdraw it instead (history is kept): npm run agentflow -- withdraw ${runId} --yes`);
+        process.exitCode = 1;
+        return;
+      }
       if (!ok) {
         console.error(`Could not dismiss run ${runId}: not found or not in a dismissible state (failed/blocked/cancelled).`);
         process.exitCode = 1;

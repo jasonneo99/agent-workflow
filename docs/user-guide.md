@@ -952,6 +952,21 @@ preview printed:
 npm run agentflow -- stuck-triage --apply <group-id> --confirm <digest>
 ```
 
+Runs managed by a Queue Partner coordinator refuse generic `dismiss` and
+`resume-run`. The preview counts them per group; applying a dismiss group
+withdraws them instead, and a requeue group skips them with the command to
+use. To close any failed or blocked run directly, keeping its status, receipts
+and artifacts:
+
+```bash
+npm run agentflow -- withdraw <run-id> [<run-id> …] --reason "why" --yes
+```
+
+Withdrawal is the same direct-human action as the dashboard queue's remove
+button: it grants no acceptance, replay or execution authority, and it is
+refused while the run still has active tasks, open approvals or unresolved
+side effects.
+
 A group that changed since the preview gets a new digest, so an old
 confirmation is refused. Requeue uses checkpoint resume and dismissal uses the
 existing dismissal receipt, so every applied item keeps its history.

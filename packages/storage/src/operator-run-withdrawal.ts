@@ -136,3 +136,33 @@ export const withdrawUnacceptedRun = (input: WithdrawRunInput) => withDeadlockRe
   try { const uri = await withdrawUnacceptedRunOnClient(client,input); await client.query("commit"); return uri; }
   catch (error) { await client.query("rollback"); throw error; }
 }));
+
+/** The CLI operator's direct-human withdrawal, with the same checks as the
+ * dashboard's "withdraw-unaccepted" queue action: it binds the run's exact
+ * task and source origin, holds a fresh exact withdrawal intent for the call,
+ * and records a view-only withdrawal. History, statuses and acceptance are
+ * unchanged; no replay, recovery or execution authority is granted. This is
+ * also the authorized way to close Partner-managed coordinator runs, which
+ * refuse generic dismissal. */
+export async function withdrawRunAsOperator(input: { runId: string; actor: string; instruction: string }): Promise<string> {
+  const { acquireWorkIntent, releaseWorkIntent } = await import("./reliability.js");
+  const { randomUUID } = await import("node:crypto");
+  const row = await withClient(async client => (await client.query<{ projectId: string; task: string; status: string;
+    evaluationMetadata: Record<string, unknown> | null; requester: string | null; requesterChannel: string | null }>(
+    `select project_id::text as "projectId", task, status, evaluation_metadata as "evaluationMetadata", requester, requester_channel as "requesterChannel"
+       from workflow_runs where id=$1::uuid`, [input.runId])).rows[0]);
+  if (!row) throw Error(`Unknown workflow run: ${input.runId}`);
+  const owner = `cli-withdrawal:${input.runId}`;
+  const intent = await acquireWorkIntent({ projectId: row.projectId, owner, objective: `Withdraw exact unaccepted run ${input.runId} from active views`,
+    fileScopes: [`runtime/withdrawals/${input.runId}`], ttlSeconds: 120 });
+  try {
+    const thread = row.evaluationMetadata?.codexThreadId;
+    const originBinding = typeof thread === "string" && thread ? { originatingThreadId: thread }
+      : { operatorSessionId: randomUUID(), originalOriginDigest: acceptanceDigest({ requester: row.requester, requesterChannel: row.requesterChannel, evaluationMetadata: row.evaluationMetadata }) };
+    return await withdrawUnacceptedRun({ projectId: row.projectId, runId: input.runId, ...originBinding,
+      expectedStatus: row.status as "failed" | "blocked" | "cancelled", originalTaskDigest: acceptanceDigest(row.task), owner, intentFence: intent.fencingToken,
+      actor: input.actor, instruction: input.instruction, confirmation: WITHDRAW_RUN_CONFIRMATION });
+  } finally {
+    await releaseWorkIntent({ projectId: row.projectId, owner, fencingToken: intent.fencingToken });
+  }
+}
