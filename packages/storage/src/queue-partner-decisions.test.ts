@@ -33,21 +33,24 @@ test('actual PostgreSQL journal is append-only, scoped, intent-fenced, and quiet
   const before=(await c.query('select content from artifacts where uri=$1',[first.uri])).rows[0].content;
   const repeat=await recordQueuePartnerDecisionOnClient(c,d,intent);assert.equal(repeat.recorded,false);assert.equal(repeat.uri,first.uri);
   const changed=await recordQueuePartnerDecisionOnClient(c,{...d,why:'The same family now needs a different exact evidence item.'},intent);assert.equal(changed.recorded,true);
-  const reverted=await recordQueuePartnerDecisionOnClient(c,d,intent);assert.equal(reverted.recorded,true);assert.notEqual(reverted.uri,first.uri);
+  // A hold flapping back to the hold before it (bounded recovery reaching the
+  // family only on some passes) is not a change and writes nothing.
+  const reverted=await recordQueuePartnerDecisionOnClient(c,d,intent);assert.equal(reverted.recorded,false);assert.equal(reverted.uri,first.uri);
   assert.deepEqual((await c.query('select content from artifacts where uri=$1',[first.uri])).rows[0].content,before);
-  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,3);
-  assert.equal((await c.query('select count(*)::int n from action_receipts')).rows[0].n,3);
+  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,2);
+  assert.equal((await c.query('select count(*)::int n from action_receipts')).rows[0].n,2);
   assert.equal((await c.query('select status from workflow_runs where id=$1',[d.runId])).rows[0].status,'blocked');
   const receipts=(await c.query('select prev_hash,receipt_hash,metadata from action_receipts order by created_at')).rows;
-  assert.equal(receipts[1].prev_hash,receipts[0].receipt_hash);assert.equal(receipts[2].prev_hash,receipts[1].receipt_hash);
+  assert.equal(receipts[1].prev_hash,receipts[0].receipt_hash);
   assert.equal(receipts[0].metadata.authority,'evidence-only');assert.equal(receipts[0].metadata.requiresPermission,false);
   const outcome={...d,decision:'outcome' as const,state:'dependency-handoff',what:'Existing child needs technical reconciliation.'};
   assert.equal((await recordQueuePartnerDecisionOnClient(c,outcome,intent)).recorded,true);
   assert.equal((await recordQueuePartnerDecisionOnClient(c,{...d,decision:'active',state:'observed-active'},intent)).recorded,true);
+  // held -> active -> held is a real transition and still appends.
   assert.equal((await recordQueuePartnerDecisionOnClient(c,d,intent)).recorded,true);
   assert.equal((await recordQueuePartnerDecisionOnClient(c,d,intent)).recorded,false);
   assert.equal((await recordQueuePartnerDecisionOnClient(c,outcome,intent)).recorded,false);
-  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,6);
+  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,5);
   // Returning to an earlier state within that stream is still a real event.
   assert.equal((await recordQueuePartnerDecisionOnClient(c,{...outcome,state:'dependency-waiting'},intent)).recorded,true);
   assert.equal((await recordQueuePartnerDecisionOnClient(c,outcome,intent)).recorded,true);

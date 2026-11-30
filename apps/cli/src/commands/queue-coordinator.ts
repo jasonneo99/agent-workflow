@@ -46,6 +46,7 @@ import {activeQueueSourceOnClient} from '../../../../packages/storage/src/queue-
 import {recordProvenanceCohortDecisions} from '../../../../packages/storage/src/provenance-cohort-decisions.js';
 import { initializeRepairedRevisions, captureRepairRevisionBaseline, recordRepairRevisionCandidate, listRepairRevisionCandidates, attestRepairedRevision, verifyRepairedRevisionAttestation, RepairedRevisionProofError, type RepairRevisionCandidate } from "../../../../packages/storage/src/repaired-revision.js";
 
+type CreateRunTier = Parameters<typeof createWorkflowRun>[0]["modelTierOverride"];
 type Source = {id:string;project_id:string;run_set_id:string;root_uri:string;task:string;metadata:any;config:unknown;profile:string;registration_profile:string;canonical:boolean;status:string;activeQueueMember:boolean;started_at:Date;finished_at:Date|null;blocker:string;pending:string[];artifact:Record<string,unknown>|null;provider_override:string|null;model_tier_override:"fast"|"standard"|"reasoning"|null;legacyEnrollmentId?:string};
 const safeCommand=/^(?:npm (?:test|run (?:test|typecheck|validate(?:-boundary|-examples)?|build|check))|python3 -m (?:unittest|py_compile)(?: [A-Za-z0-9_./* -]+)?)$/u;
 
@@ -131,7 +132,7 @@ async function snapshot(projectRoots:readonly string[],sourceRunIds?:readonly st
    // Evaluation providers/cases have separate approvals and budgets. A general
    // source-repair lane must never replay them as an ordinary paid agent task.
    const evaluation=Boolean(source.metadata?.suiteId||source.metadata?.evaluationId||/eval(?:uation)?|training/iu.test(String(source.metadata?.source??"")));
-   try{if(!evaluation&&source.provider_override&&source.model_tier_override&&canonical&&acceptance&&paths.length&&paths.every((p:unknown)=>typeof p==="string"&&!/(^|\/)(?:\.env(?:\..*)?|credentials?|secrets?|id_rsa|id_ed25519)(\/|$)/iu.test(p))
+   try{if(!evaluation&&canonical&&acceptance&&paths.length&&paths.every((p:unknown)=>typeof p==="string"&&!/(^|\/)(?:\.env(?:\..*)?|credentials?|secrets?|id_rsa|id_ed25519)(\/|$)/iu.test(p))
      &&await fs.realpath(source.root_uri)===source.root_uri){observedHash=await sourceSubjectHash(source.root_uri,paths);ready=observedHash===(candidate?.repairedHash??contract.subjectHash);}}catch{ /* Missing/untrusted local proof stays held. */ }
    let enrollmentReasons:string[]=[];
    if(!ready){const reasons:string[]=[];
@@ -139,7 +140,6 @@ async function snapshot(projectRoots:readonly string[],sourceRunIds?:readonly st
      if(evaluation)reasons.push('evaluation or training has separate authorization');
      if(!acceptance)reasons.push('missing immutable original acceptance contract');
      if(!paths.length)reasons.push('missing exact original source scope');
-     if(!source.provider_override||!source.model_tier_override)reasons.push('missing explicit original provider/tier binding');
      if(observedHash&&observedHash!==(candidate?.repairedHash??contract.subjectHash))reasons.push('current source differs from the trusted enrolled revision');
      if(!reasons.length)reasons.push('exact source freshness could not be established');
      enrollmentReasons=reasons;enrollmentGaps.push({familyId,sourceRunId:source.id,reasons});
@@ -215,6 +215,20 @@ export function prepareQuarantinedAssessmentProjection(family:QueueCoordinatorFa
 
 export function historicalRecoveryDiagnostic(blocker:string,verificationOnly:boolean):string {
  return `HISTORICAL original-run diagnostic (not a current command rejection or prerequisite):\n${blocker}\n${verificationOnly?'Request fresh policy-allowed read-only verification commands against the immutable candidate. Do not create a source write to satisfy a historical write prerequisite. Only an actual current execution result establishes a current command blocker.':'Reassess against current evidence; do not infer current failure from this historical text.'}`;
+}
+
+/** A family that cannot proceed without its acceptance contract or exact
+ * source scope needs one owner answer, not a permanent hold. The request names
+ * what is missing and the command that re-queues the work with it. */
+export function ownerInputRequest(gaps:readonly string[],family:{sourceRunId:string;projectRootUri:string}):string|null {
+ const missing=[gaps.includes('missing immutable original acceptance contract')?'acceptance requirements (what must be true when it is done)':'',
+   gaps.includes('missing exact original source scope')?'exact list of the source paths it may change':''].filter(Boolean);
+ if(!missing.length)return null;
+ return `Owner request: this item cannot be repaired because it has no ${missing.join(' and no ')}. Write them as JSON `
+   +'({"sourcePaths":["<path>"],"deliverables":[{"id":"<id>","description":"<what must be true>","status":"pending",'
+   +'"requiredGates":["implementation","verification","packaging","supervision"],"receipts":{},"gaps":[]}]}) and re-queue it with '
+   +`npm run agentflow -- run <workflow> --project ${JSON.stringify(family.projectRootUri)} --task "<original task>" --related-to ${family.sourceRunId} `
+   +'--related-reason "Owner-supplied acceptance requirements" --acceptance-requirements <file>. Or cancel the original if it is no longer wanted. Partner will not ask again unless the gap changes.';
 }
 
 export function heldFamilyNextAction(reason:string,gaps:readonly string[]):string {
@@ -364,12 +378,16 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
      why:`Eligible evidence and independent scope passed planning. Priority ${family.priority??0}; shared-blocker groups are ranked before stable family-ID ties.`,
      how:assessing?'Preserve the terminal predecessor; run the separately authorized once-only read-only assessment with fresh original-gate evidence.':verifier?'Use a separate read-only verifier on the immutable candidate; preserve all original gates.':'Acquire the exact project intent and fenced reservation, then execute only the original authorized scope.',
      next:'Attempt the governed reservation; refuse conflicts, missing approvals, changed source or exhausted retry budgets.'});
-   else if(hold)await journal(family,healthyActive?'active':'held',healthyActive?'observed-active':proposal?'scope-authorization-required':'held',{
-     requiresPermission:Boolean(proposal),
+   else if(hold){
+   const ownerRequest=!proposal&&!healthyActive&&!family.reconciliationHoldReason&&!family.pendingApprovalIds.length
+     ?ownerInputRequest(data.enrollmentGaps.find(g=>g.familyId===family.familyId)?.reasons??[],family):null;
+   await journal(family,healthyActive?'active':'held',healthyActive?'observed-active':proposal?'scope-authorization-required':ownerRequest?'owner-input-required':'held',{
+     requiresPermission:Boolean(proposal||ownerRequest),
      what:proposal?`Recovered authenticated source observations for ${proposal.sourcePaths.length} exact paths; a fresh scoped baseline authorization is required, not inherited from history.`:family.reconciliationHoldReason?'Queued coordinator lineage cannot acquire its exact assignment lease; Partner retains governed reconciliation, not reporting active execution.':ownershipRoutes.some(r=>r.familyId===family.familyId)?'Product work is already routed to its owning canonical project; Partner follows that prerequisite before integration.':healthyActive?'Watching existing family work; no duplicate was selected.':'Partner retains this held family; a governed unblock action is required before dispatch.',
      why:[hold.reason,...(ownershipRoutes.some(r=>r.familyId===family.familyId)?[]:(data.enrollmentGaps.find(g=>g.familyId===family.familyId)?.reasons??[]))].join('; ').slice(0,1600),
      how:'Keep the original attempts, receipt chain and approvals visible; target 3-5 working items with the verifier inside the five-item ceiling.',
-     next:proposal?'Review the recovered source paths and approve/reject a fresh scoped baseline; no historical approval inherited.':heldFamilyNextAction(family.reconciliationHoldReason??(family.pendingApprovalIds.length?'pending approval':healthyActive?'family already active':hold.reason),data.enrollmentGaps.find(g=>g.familyId===family.familyId)?.reasons??[])});
+     next:proposal?'Review the recovered source paths and approve/reject a fresh scoped baseline; no historical approval inherited.':ownerRequest??heldFamilyNextAction(family.reconciliationHoldReason??(family.pendingApprovalIds.length?'pending approval':healthyActive?'family already active':hold.reason),data.enrollmentGaps.find(g=>g.familyId===family.familyId)?.reasons??[])});
+   }
  }
  assertPartnerPlanningOpen(shouldStop);
  const claims=new Map<string,CoordinatorClaim>();
@@ -430,7 +448,9 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
    run:async ({family,role,claim:reference})=>{
      const claim=claims.get(reference.id)!;const source=data.sources.get(family.sourceRunId)!;
      const candidate=role==='verifier'?data.revisionCandidates.get(source.id):undefined;
-     if(!source.provider_override||!source.model_tier_override)throw new Error("Original provider and tier are not explicitly bound");
+     // An original pinned to a provider/tier keeps that exact binding. One that
+     // never pinned either uses the project's current routing for its tier.
+     const pinnedProvider=source.provider_override||undefined,pinnedTier=source.model_tier_override||undefined;
      if(await sourceSubjectHash(family.projectRootUri,family.fileScopes)!==(candidate?.repairedHash??source.metadata.acceptanceContract.subjectHash))throw new Error("Source changed after reservation");
      if(role==='verifier'&&!candidate){
        if(source.legacyEnrollmentId)return {state:'held',reason:'Legacy current baseline requires a governed candidate and a separate independent verification contract; historical adaptive output cannot establish acceptance'};
@@ -467,7 +487,7 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
      const frozen=source.metadata.acceptanceContract;
      const executionTask=task+'\nEfficiency: batch independent exact file reads and searches into one structured request where possible. Do not reread unchanged already-delivered content; request bounded symbols instead of broad recursive searches. Consume each command result before deciding the next action. Fresh verification after the final source change, original acceptance gates and policy checks remain mandatory; efficiency never permits stale evidence or skipped tests.';
      const child=await createWorkflowRun({projectName:config.project.name,projectRootUri:source.root_uri,projectProfile:source.registration_profile,projectConfig:config,
-       workflow,task:assessing?executionTask.replace('Inspect and repair only demonstrated remaining defects against the unchanged original requirements below; do not rewrite already-correct source merely to produce a diff.','READ-ONLY BASELINE ASSESSMENT ONLY. Inspect every original requirement and execute fresh offline checks; do not repair or write source.'):executionTask,autonomy:String(policy.project.autonomy),providerOverride:source.provider_override,modelTierOverride:source.model_tier_override,
+       workflow,task:assessing?executionTask.replace('Inspect and repair only demonstrated remaining defects against the unchanged original requirements below; do not rewrite already-correct source merely to produce a diff.','READ-ONLY BASELINE ASSESSMENT ONLY. Inspect every original requirement and execute fresh offline checks; do not repair or write source.'):executionTask,autonomy:String(policy.project.autonomy),providerOverride:pinnedProvider,modelTierOverride:pinnedTier as CreateRunTier,
        policyProfile:resolved.profile,policySnapshot:policy,policySnapshotHash:canonicalJsonHash(policy),
        evaluationMetadata:{source:assessing?'queue-coordinator-assessment':role==='verifier'?'queue-coordinator-verifier':'queue-coordinator-repair',sourceRunId:source.id,queueCoordinatorClaimId:claim.id,queueCoordinatorFence:claim.fence,
          ...(assessing?{historyAssessment:(claim as import('../../../../packages/storage/src/history-preserving-assessment.js').HistoryAssessmentClaim).assessment,provenanceKind:'authorized-current-baseline-assessment'}:{}),
@@ -475,7 +495,7 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
          ...(reconciling?{previousVerifierRunId:reconciling.child_run_id,verifierCorrectionArtifactUri:reconcileVerifier!.correctionArtifactUri}:{}),
          ...(source.legacyEnrollmentId?{legacyEnrollmentId:source.legacyEnrollmentId,enrollmentMode:'legacy-current-baseline'}:{}),
          ...(candidate?{repairedRevisionCandidateId:candidate.id,repairedRevisionSourceRunId:source.id}:{}),
-         originalAcceptanceDigest:acceptanceDigest(frozen),workIntent:{owner:claim.owner,fencingToken:claim.intentFence}},
+         providerBinding:pinnedProvider?'original-pinned':'current-routing',originalAcceptanceDigest:acceptanceDigest(frozen),workIntent:{owner:claim.owner,fencingToken:claim.intentFence}},
        // The repair child is not original-task acceptance. Only the separate
        // verifier enrolls a fresh contract on the repaired source revision.
        acceptanceRequirements:candidate||assessing?{sourcePaths:family.fileScopes,subjectHash:candidate?.repairedHash??frozen.subjectHash,
@@ -487,7 +507,7 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
        for(let step=0;step<20;step++){
          if(renewalLost)throw new Error("Coordinator work-intent fence lost");
          const result=await runWorkerOnce(1,{runId:child.runId,projectRootUri:source.root_uri,workerId:`${claim.owner}:${claim.fence}`,workerPlatform:process.platform,
-           providerIds:[source.provider_override],strictProviderIds:[source.provider_override],
+           ...(pinnedProvider?{providerIds:[pinnedProvider],strictProviderIds:[pinnedProvider]}:{}),
            recoverExpiredLeases:false,concurrency:1,perProjectConcurrency:6,shouldStop:()=>renewalLost});
          const details=await getWorkflowRunDetails(child.runId);
          if(details.run?.status==='completed'){

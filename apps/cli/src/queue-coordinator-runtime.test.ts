@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { dashboardSource } from "./dashboard/test-source.js";
-import {candidateMatchesCurrentContract,prepareUnstartedResumeProjection,historicalRecoveryDiagnostic,heldFamilyNextAction,nonLeasableCoordinatorHold,prepareQuarantinedAssessmentProjection,isRetryableCoordinatorConflict,provenanceGapCohortKey,buildProvenanceCohortReviews} from './commands/queue-coordinator.js';
+import {ownerInputRequest,candidateMatchesCurrentContract,prepareUnstartedResumeProjection,historicalRecoveryDiagnostic,heldFamilyNextAction,nonLeasableCoordinatorHold,prepareQuarantinedAssessmentProjection,isRetryableCoordinatorConflict,provenanceGapCohortKey,buildProvenanceCohortReviews} from './commands/queue-coordinator.js';
 import {QUEUE_SHARED_ITEM_LIMIT,planQueueCoordinator,type QueueCoordinatorFamily} from '../../../packages/workflow-engine/src/queue-coordinator-plan.js';
 
 const source = () => readFileSync(new URL("./commands/queue-coordinator.ts", import.meta.url), "utf8");
@@ -303,9 +303,9 @@ test('idle ordinary ticks discover only existing exact assessment authority and 
 
 test('recovered proposals remain visible exact permission boundaries without technical handoff or automatic enrollment',()=>{
  const code=source();
- assert.match(code,/proposal\?'scope-authorization-required':'held'/);
+ assert.match(code,/proposal\?'scope-authorization-required':ownerRequest\?'owner-input-required':'held'/);
  assert.match(code,/requiresPermission:family.pendingApprovalIds.length>0\|\|narrative.requiresPermission===true/);
- assert.match(code,/requiresPermission:Boolean\(proposal\)/);
+ assert.match(code,/requiresPermission:Boolean\(proposal\|\|ownerRequest\)/);
  assert.match(code,/Review the recovered source paths and approve\/reject a fresh scoped baseline; no historical approval inherited/);
 });
 
@@ -318,13 +318,29 @@ test("explicit-root mode freezes startup inventory and neither mode closes origi
   }
 });
 
-test("coordinator binds original provider tier and strict execution allowlist",()=>{
+test("coordinator keeps a pinned provider tier strict and otherwise uses current routing",()=>{
   const code=source();
-  assert.match(code,/providerOverride:source\.provider_override,modelTierOverride:source\.model_tier_override/u);
-  assert.match(code,/providerIds:\[source\.provider_override\],strictProviderIds:\[source\.provider_override\]/u);
+  assert.match(code,/const pinnedProvider=source\.provider_override\|\|undefined,pinnedTier=source\.model_tier_override\|\|undefined;/u);
+  assert.match(code,/providerOverride:pinnedProvider,modelTierOverride:pinnedTier as CreateRunTier,/u);
+  assert.match(code,/\.\.\.\(pinnedProvider\?\{providerIds:\[pinnedProvider\],strictProviderIds:\[pinnedProvider\]\}:\{\}\)/u);
+  assert.match(code,/providerBinding:pinnedProvider\?'original-pinned':'current-routing'/u);
   assert.match(code,/recoverExpiredLeases:false/u);
   assert.match(code,/runId:child\.runId/u);
-  assert.match(code,/Original provider and tier are not explicitly bound/u);
+  assert.doesNotMatch(code,/missing explicit original provider\/tier binding/u, "an unpinned original is no longer held for its binding");
+});
+
+test("a missing acceptance contract or scope becomes one owner request with the re-queue command",()=>{
+  const family={sourceRunId:"11111111-1111-4111-8111-111111111111",projectRootUri:"/work/app"};
+  assert.equal(ownerInputRequest(["noncanonical execution scope"],family),null);
+  const both=ownerInputRequest(["missing immutable original acceptance contract","missing exact original source scope"],family)!;
+  assert.match(both,/^Owner request: .*has no acceptance requirements .* and no exact list of the source paths/u);
+  assert.match(both,/--related-to 11111111-1111-4111-8111-111111111111 /u);
+  assert.match(both,/--acceptance-requirements <file>/u);
+  assert.match(both,/"requiredGates":\["implementation","verification","packaging","supervision"\]/u);
+  assert.match(ownerInputRequest(["missing exact original source scope"],family)!,/has no exact list of the source paths it may change\./u);
+  const code=source();
+  assert.match(code,/ownerRequest\?'owner-input-required':'held'/u);
+  assert.match(code,/requiresPermission:Boolean\(proposal\|\|ownerRequest\)/u);
 });
 
 test("repair records immutable baseline before child creation and execution without prehash acceptance",()=>{

@@ -786,6 +786,19 @@ recursive repairs and unavailable external proof stay held. Uncertain execution
 retains its reservation for reconciliation, rather than becoming an automatic
 retry. Evaluation/training work is excluded from these general repair lanes.
 
+An original that pinned a provider and tier keeps that exact, strict binding.
+One that never pinned either is no longer held for it: its repair and verifier
+children use the project's current routing for their tier, recorded as
+`providerBinding: current-routing` on the child. A family whose only gaps are
+a missing acceptance contract or a missing exact source scope is not held
+indefinitely: Partner records one `owner-input-required` decision that names
+what is missing, the JSON shape of the requirements, and the
+`run ... --related-to <original> --acceptance-requirements <file>` command that
+re-queues the work. Unchanged requests are not repeated. The decision journal
+also stops recording a hold that only flaps back to the hold before it (bounded
+evidence recovery reaches a family on some passes only); every other
+transition, including held -> active -> held, is still recorded.
+
 Every assignment adds receipts without rewriting original failures. The verifier
 checks original requirements, current source and governed receipt chains;
 neither an agent report nor a completed repair child closes the original run.

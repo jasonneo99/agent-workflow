@@ -39,8 +39,14 @@ export async function recordQueuePartnerDecisionOnClient(c:Client,input:QueuePar
  // Enrollment outcomes and scheduler holds are independent observation streams.
  // Comparing only the last family event makes these alternate forever even
  // when neither changed. Real transitions within a stream still append.
- const last=(await c.query("select uri,content from artifacts where run_id=$1 and kind='queue_partner_decision' and content->>'familyId'=$2 and (content->>'decision'='outcome')=$3::boolean order by created_at desc,uri desc limit 1",[input.runId,input.familyId,input.decision==='outcome'])).rows[0];
- if(last?.content?.semanticDigest===semanticDigest)return {recorded:false,uri:last.uri,decisionId:last.content.decisionId};
+ // Two holds of one family can also alternate (A, B, A, B) because bounded
+ // evidence recovery reaches a family only on some passes. A hold repeating the
+ // hold before the latest hold is not a change and is not written; any other
+ // transition, such as held -> active -> held, still appends.
+ const recent=(await c.query("select uri,content from artifacts where run_id=$1 and kind='queue_partner_decision' and content->>'familyId'=$2 and (content->>'decision'='outcome')=$3::boolean order by created_at desc,uri desc limit 2",[input.runId,input.familyId,input.decision==='outcome'])).rows;
+ const last=recent[0]?.content?.semanticDigest===semanticDigest?recent[0]
+  :input.decision==='held'&&recent[0]?.content?.decision==='held'&&recent[1]?.content?.semanticDigest===semanticDigest?recent[1]:undefined;
+ if(last)return {recorded:false,uri:last.uri,decisionId:last.content.decisionId};
  const decisionId=randomUUID(),uri=`db://workflow_runs/${input.runId}/queue_partner_decision/${decisionId}`;
  const content={version:1,authority:'evidence-only',...input,semanticDigest,decisionId,recordedAt:new Date().toISOString()};
  await appendActionReceipt(c,{runId:input.runId,agentId:'workflow-orchestrator',actionType:'queue_partner_decision',target:input.familyId,
