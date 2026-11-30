@@ -61,6 +61,24 @@ never overrides command/path blocklists, byte limits, secret-bearing path
 checks, or the hard gates for destructive, deployment, provider, server, and
 network actions. The dashboard Learning setting persists this project policy.
 
+Risk tiers are data in `packages/policy-engine/src/approval-tiers.ts`:
+
+- **protected** (always a human, at every threshold): git push and package
+  publish, deploys and deploy config, destructive commands (`rm`, `git reset`,
+  `git clean`, branch deletion, database drops), policy changes
+  (`.agent-workflow/project.yaml`, CI workflows, `AGENTS.md`, `CODEOWNERS`),
+  secrets, and anything outside the project (network tools, `~`, `..`,
+  absolute paths).
+- **low**: read-only commands (`git status`, `git diff`, `git show`, `ls`, …),
+  test/build/lint commands, and docs-only writes up to 20,000 bytes.
+- **medium**: everything else. Executor adapters are never auto-approved by
+  risk.
+
+A project can add protected patterns with `actions.protected_command_patterns`
+and `actions.protected_write_paths` (globs); it cannot remove a built-in one.
+Explicit `actions.approval_rules` still take precedence over the tiers, so an
+exact rule remains the way to allow one specific action.
+
 Storage isolation remains an optional deployment concern. Teams that require
 separate infrastructure for production can run a separate Agent Workflow
 deployment, but the policy-profile feature does not require it.

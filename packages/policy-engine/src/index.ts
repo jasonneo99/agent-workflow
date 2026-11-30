@@ -5,6 +5,9 @@ import {
   type ExecutionPolicyProfile,
   type ProjectConfig
 } from "../../agent-registry/src/schemas.js";
+import { classifyApprovalTier } from "./approval-tiers.js";
+
+export { APPROVAL_TIERS, classifyApprovalTier, type ApprovalTier, type TierDecision } from "./approval-tiers.js";
 
 export interface PolicyDecision {
   allowed: boolean;
@@ -31,22 +34,21 @@ export function evaluateActionRiskAutoApproval(input: {
 }): ActionApprovalRuleMatch | null {
   const threshold = input.project.actions.auto_approve_max_risk;
   if (threshold === "none") return null;
-  const normalized = input.target.replace(/\\/gu, "/").replace(/^\.\//u, "");
-  let risk: ActionRisk = "high";
-  if (input.actionType === "file_write") {
-    if (/(^|\/)(\.env|\.env\..*|id_rsa|id_ed25519|secrets?|credentials?|token|key)(\/|$)/iu.test(normalized)) return null;
-    risk = (input.bytes ?? 0) <= 20_000 && /^(\.agent-workflow\/|docs\/|README\.md$|CHANGELOG\.md$)/u.test(normalized) ? "low" : "medium";
-  } else if (input.actionType === "local_command") {
-    const command = input.target.trim().toLowerCase();
-    // Match dangerous executable/subcommand tokens, not substrings inside an
-    // allowlisted executable name. In particular, `ios-deploy` is an approved
-    // iOS device tool and must not be mistaken for a standalone `deploy`
-    // command merely because a hyphen is a regex word boundary.
-    if (/(?:^|\s)(?:sudo|rm|chmod|chown|curl|wget|ssh|scp|deploy|publish|docker|launchctl)(?:\s|$)|(?:^|\s)git\s+(?:reset|clean|checkout)(?:\s|$)|(?:^|\s)prisma\s+migrate(?:\s|$)/u.test(command)) return null;
-    risk = /^(npm|pnpm|yarn)\s+(test|run\s+(test|typecheck|lint|validate|check|build)|exec\s+tsc)\b/u.test(command) ? "low" : "medium";
-  } else {
-    return null;
-  }
+  // Executor adapters are never auto-approved by risk; protected categories
+  // (deploy, destructive, policy, secrets, push/publish, outside the project)
+  // keep requiring a human at every threshold. See approval-tiers.ts.
+  if (input.actionType === "executor_adapter") return null;
+  const decision = classifyApprovalTier({
+    actionType: input.actionType,
+    target: input.target,
+    bytes: input.bytes,
+    projectProtected: {
+      commands: input.project.actions.protected_command_patterns,
+      writePaths: input.project.actions.protected_write_paths
+    }
+  });
+  if (decision.tier === "protected") return null;
+  const risk: ActionRisk = decision.tier;
   const rank = { low: 1, medium: 2, high: 3 } as const;
   if (rank[risk] > rank[threshold]) return null;
   return {
@@ -55,7 +57,7 @@ export function evaluateActionRiskAutoApproval(input: {
     actionType: input.actionType,
     target: input.target,
     effect: "auto_execute",
-    reasons: [`classified ${risk} risk`, `within auto-approve threshold ${threshold}`]
+    reasons: [`classified ${risk} risk`, decision.reason, `within auto-approve threshold ${threshold}`]
   };
 }
 

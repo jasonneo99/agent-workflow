@@ -369,6 +369,10 @@ export const projectConfigSchema = z.object({
     ]),
     max_read_bytes: z.number().int().positive().default(200000),
     auto_approve_max_risk: z.enum(["none", "low", "medium", "high"]).default("none"),
+    /** Extra commands (globs) and write paths (globs) that always need a human,
+     * on top of the built-in protected tiers; see policy-engine/approval-tiers. */
+    protected_command_patterns: z.array(z.string().min(1)).optional(),
+    protected_write_paths: z.array(z.string().min(1)).optional(),
     approval_rules: z.array(z.object({
       id: z.string().min(1),
       description: z.string().default(""),
