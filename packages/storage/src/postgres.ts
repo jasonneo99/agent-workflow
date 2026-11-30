@@ -1,6 +1,7 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
 export { DEADLOCK_DETECTED, isDeadlockError, withDeadlockRetry } from "./deadlock-retry.js";
+export { attachProjectFixTask, listProjectFixTasks, resolveProjectFixTask, type ProjectFixTask } from "./project-fix-tasks.js";
 export { blockOrDeferWorkflowTask, retryableHold, exhaustedHoldMessage, RETRY_LIMITS } from "./task-retry.js";
 export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
 export { recurringBatchPauseReason, resumeRecurringBatch, RecurringBatchPausedError } from "./recurring-batch-guard.js";
@@ -13,6 +14,7 @@ export {
 export { cancelWorkflowRun, completeWorkflowTask, blockWorkflowTask, failWorkflowTask } from "./workflow-task-outcomes.js";
 import { queueCoordinatorSchemaSql } from "./queue-coordinator-schema.js";
 import { queuePartnerDecisionRepeatsSchemaSql } from "./queue-partner-decisions.js";
+import { projectFixTasksSchemaSql } from "./project-fix-tasks.js";
 import { automaticRecoveryAdmissionFenceSql, automaticRecoveryWrapperReason, automaticRepeatForbidden, noAutomaticRepeatReason } from "./no-automatic-repeat.js";
 import {assertGenericRunRecoveryAllowed,PartnerManagedRunRecoveryError} from './managed-run-recovery.js';
 import { runPipelineSchemaSql, installationRequiresRunPipeline } from './run-pipeline.js';
@@ -503,6 +505,8 @@ export async function migrateStorage(): Promise<void> {
     await client.query(queueCoordinatorSchemaSql);
     // Additive: repeat counts for unchanged Queue Partner decisions.
     await client.query(queuePartnerDecisionRepeatsSchemaSql);
+    // Additive: one fix task per project-level cause and its dependent runs.
+    await client.query(projectFixTasksSchemaSql);
   }));
 }
 

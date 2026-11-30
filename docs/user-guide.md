@@ -956,6 +956,20 @@ A group that changed since the preview gets a new digest, so an old
 confirmation is refused. Requeue uses checkpoint resume and dismissal uses the
 existing dismissal receipt, so every applied item keeps its history.
 
+A stage that blocks for a project-level reason is attached to one "fix this
+project" task per project and normalized cause, so ten items blocked by the
+same setup gap ask for one fix, not ten:
+
+```bash
+npm run agentflow -- project-fix list
+npm run agentflow -- project-fix resolve <task-id> --note "what you fixed"
+```
+
+Resolving a task resumes every attached run that is still blocked or failed
+(through checkpoint resume) and skips runs that were dismissed or withdrawn.
+The next block with the same cause opens a new task. The tables are created by
+`npm run migrate-storage`; until it runs, nothing is attached.
+
 Some holds clear on their own. When preparing a stage meets another owner's
 work intent, the stage is requeued to run just after that intent expires; a
 busy database or Git lock is retried after 30, 60 and 120 seconds. Each try

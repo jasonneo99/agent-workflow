@@ -4,6 +4,7 @@ import { cancelRemainingWorkflowStages } from "./stage-lifecycle.js";
 import { appendActionReceipt } from "./receipt-writer.js";
 import { transitionWorkflowRun } from "./run-transitions.js";
 import { isWorkflowRunState } from "./run-state-machine.js";
+import { attachProjectFixTaskQuietly } from "./project-fix-tasks.js";
 import { acceptanceDigest, acceptanceGate, acceptancePreflight, storedAcceptanceDecision } from "./acceptance.js";
 
 
@@ -215,6 +216,8 @@ export async function blockWorkflowTask(input: {
       throw error;
     }
   });
+  // One "fix this project" task per project-level cause (no-op until migrated).
+  await attachProjectFixTaskQuietly({ runId: input.runId, reason: input.reason });
 }
 
 export async function failWorkflowTask(input: {

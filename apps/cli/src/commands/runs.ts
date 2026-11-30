@@ -15,7 +15,7 @@ import { formatObservabilityReport } from "../../../../packages/observability/sr
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
 import { buildTriageProposal, applyTriageGroup, OBSOLETE_AFTER_DAYS } from "../../../../packages/storage/src/stuck-triage.js";
-import { acquireWorkIntent, dismissFailedWorkflowRun, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
+import { acquireWorkIntent, dismissFailedWorkflowRun, listProjectFixTasks, resolveProjectFixTask, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
 import { authorizeCoordinatorHistoryAction, COORDINATOR_HISTORY_ARCHIVE_CONFIRMATION, COORDINATOR_HISTORY_RESTORE_CONFIRMATION, prepareCoordinatorHistoryAction } from "../../../../packages/storage/src/coordinator-history-archive.js";
 import { buildWorkflowGraphReport, formatWorkflowGraphReport } from "../../../../packages/workflow-inspector/src/index.js";
 import { type RunEta, estimateRunEta } from "../dashboard/run-eta.js";
@@ -992,6 +992,42 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         if (group.action !== "needs-you") console.log(`  Apply: npm run agentflow -- stuck-triage --apply ${group.groupId} --confirm ${group.confirmDigest}`);
         console.log(`  Runs: ${group.runIds.join(" ")}`);
       }
+    });
+
+  const projectFix = program.command("project-fix").description("One fix task per project-level block cause; resolving one resumes its blocked items");
+  projectFix
+    .command("list")
+    .description("List project fix tasks and the runs waiting on each")
+    .option("--all", "include resolved tasks")
+    .option("--json", "print JSON")
+    .action(async (options: { all?: boolean; json?: boolean }) => {
+      const tasks = await listProjectFixTasks({ status: options.all ? "all" : "open" });
+      if (options.json) { console.log(JSON.stringify(tasks, null, 2)); return; }
+      if (!tasks.length) { console.log("No project fix tasks. (If this looks wrong, run `npm run migrate-storage` once.)"); return; }
+      for (const task of tasks) {
+        const waiting = task.dependents.filter(dependent => !dependent.resumedAt);
+        console.log(`[${task.id}] ${task.status} · ${task.projectName} · seen ${task.occurrences}× · ${waiting.length} waiting run(s)`);
+        console.log(`  Cause: ${task.cause}`);
+        console.log(`  Fix: ${task.fix}`);
+        if (task.status === "open") console.log(`  When fixed: npm run agentflow -- project-fix resolve ${task.id}`);
+      }
+    });
+  projectFix
+    .command("resolve")
+    .description("Mark a project fix task resolved and resume its runs that are still blocked or failed")
+    .argument("<task-id>", "project fix task id")
+    .option("--actor <name>", "who fixed it", process.env.AGENTFLOW_REQUESTER ?? process.env.USER ?? "cli")
+    .option("--note <text>", "what was fixed")
+    .option("--json", "print JSON")
+    .action(async (taskId: string, options: { actor: string; note?: string; json?: boolean }) => {
+      const result = await resolveProjectFixTask({ taskId, actor: options.actor, note: options.note }, async (runId, reason) => {
+        const done = await resumeWorkflowRunFromCheckpoint({ runId, actor: options.actor, reason, includeFailed: true });
+        return done.replacementRunId ? `replacement ${done.replacementRunId}` : `requeued ${done.requeuedTasks} task(s)`;
+      });
+      if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
+      console.log(`Resolved ${result.taskId}: resumed ${result.resumed.length}, skipped ${result.skipped.length}.`
+        + result.resumed.map(item => `\n- ${item.runId}: ${item.outcome}`).join("") + result.skipped.map(item => `\n- ${item.runId}: skipped (${item.reason})`).join(""));
+      if (result.resumed.length) console.log("npm run worker -- --limit 6");
     });
 
   program
