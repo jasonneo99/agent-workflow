@@ -157,7 +157,7 @@ export async function runTestLoopCase(rootDir: string, config: TestLoopConfig, r
   }
 }
 
-async function caseCost(client: pg.Client): Promise<{ total: number; providers: string[] }> {
+export async function caseCost(client: Pick<pg.ClientBase, "query">): Promise<{ total: number; providers: string[] }> {
   const row = (await client.query<{ total: string | null; providers: string[] | null }>(
     `select coalesce(sum((content->'usage'->>'costUsd')::numeric),0)::text total,
        array_remove(array_agg(distinct content->>'actualProviderId'), null) providers
@@ -165,16 +165,16 @@ async function caseCost(client: pg.Client): Promise<{ total: number; providers: 
   return { total: Math.round(Number(row?.total ?? 0) * 10000) / 10000, providers: row?.providers ?? [] };
 }
 
-async function collectEvidence(client: pg.Client): Promise<{ runStatus: string | null; blockReason: string | null; markers: string[]; pendingApprovals: number;
+export async function collectEvidence(client: Pick<pg.ClientBase, "query">): Promise<{ runStatus: string | null; blockReason: string | null; markers: string[]; pendingApprovals: number;
   stateMs: CaseResult["stateMs"]; stages: CaseResult["stages"] }> {
   const run = (await client.query<{ id: string; status: string; total_ms: string }>(
     "select id::text, status, (extract(epoch from (coalesce(finished_at, now()) - started_at))*1000)::bigint::text total_ms from workflow_runs order by started_at limit 1")).rows[0];
   if (!run) return { runStatus: null, blockReason: null, markers: [], pendingApprovals: 0, stateMs: { total: 0, queued: 0, running: 0 }, stages: [] };
   const stages = (await client.query<{ stage_id: string; status: string; queued_ms: string; running_ms: string }>(
     `select stage_id, status,
-       coalesce((extract(epoch from (started_at - created_at))*1000)::bigint, 0)::text queued_ms,
+       coalesce((extract(epoch from (started_at - available_at))*1000)::bigint, 0)::text queued_ms,
        coalesce((extract(epoch from (coalesce(finished_at, now()) - started_at))*1000)::bigint, 0)::text running_ms
-     from workflow_tasks where run_id=$1 order by created_at, stage_id`, [run.id])).rows
+     from workflow_tasks where run_id=$1 order by started_at nulls last, stage_id`, [run.id])).rows
     .map(row => ({ stageId: row.stage_id, status: row.status, queuedMs: Math.max(0, Number(row.queued_ms)), runningMs: Math.max(0, Number(row.running_ms)) }));
   const reason = (await client.query<{ reason: string | null }>(
     `select coalesce(nullif(metadata->>'failureReason',''), nullif(metadata->>'reason',''), summary) reason from action_receipts
