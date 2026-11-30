@@ -17,6 +17,8 @@ export interface FilePatchResult {
   patchBytes: number;
   bytesWritten: number;
   hunksApplied: number;
+  /** 1-based hunks whose header counts were wrong and were recalculated after every base line matched. */
+  hunkCountsRecalculated?: number[];
 }
 
 export interface RequestedFileMutation { path: string; content?: string | null; patch?: string | null; expectedHash?: string | null }
@@ -41,7 +43,7 @@ export function summarizeFileMutation(result: FilePatchResult | FileWriteResult,
   return isPatch
     ? "outcome" in result && result.outcome === "already_satisfied"
       ? `Patch for \`${result.relativePath}\` was already satisfied; reconstructed and verified the approved preimage without writing.`
-      : `Patched \`${result.relativePath}\` with ${"hunksApplied" in result ? result.hunksApplied : 0} verified hunk(s). Verified the preimage hash before applying the patch.`
+      : `Patched \`${result.relativePath}\` with ${"hunksApplied" in result ? result.hunksApplied : 0} verified hunk(s). Verified the preimage hash before applying the patch.${"hunkCountsRecalculated" in result && result.hunkCountsRecalculated?.length ? ` Recalculated wrong header line counts for hunk(s) ${result.hunkCountsRecalculated.join(", ")}; every base line matched.` : ""}`
     : `Wrote ${result.bytesWritten} bytes to \`${result.relativePath}\`. ${result.existed ? "Updated existing file." : "Created new file."}`;
 }
 
@@ -86,7 +88,7 @@ export async function executeAllowedFilePatch(input: {
     throw new Error(`File patch rejected: stale preimage hash for ${relativePath}; expected ${expectedHash}, found ${previousHash}.`);
   }
 
-  const { content, hunksApplied } = applyUnifiedPatch(previous.toString("utf8"), input.patch);
+  const { content, hunksApplied, hunkCountsRecalculated } = applyUnifiedPatch(previous.toString("utf8"), input.patch);
   const next = Buffer.from(content, "utf8");
   const live = await lstat(absolutePath);
   if (await realpath(unresolvedPath) !== absolutePath || !live.isFile() || live.nlink !== 1 || live.ino !== identity.ino || live.dev !== identity.dev
@@ -104,7 +106,8 @@ export async function executeAllowedFilePatch(input: {
     existed: true,
     patchBytes: Buffer.byteLength(input.patch, "utf8"),
     bytesWritten: next.byteLength,
-    hunksApplied
+    hunksApplied,
+    ...(hunkCountsRecalculated.length ? { hunkCountsRecalculated } : {})
   };
 }
 
@@ -142,7 +145,14 @@ export function assertFilePatchAllowed(relativePathInput: string, patch: string,
   return relativePath;
 }
 
-export function applyUnifiedPatch(source: string, patch: string): { content: string; hunksApplied: number } {
+/** Apply a unified diff to the exact base text. Every context and removal line
+ * must match the base. When a hunk header's line counts are wrong but the
+ * hunk verified at least one base line and every line matched, the counts are
+ * recalculated from the body and the hunk is accepted; the 1-based indexes of
+ * those hunks are returned in `hunkCountsRecalculated`. Pure insertions (no
+ * base line to verify) and hunks that claim zero base lines keep strict counts. The caller's base hash check is
+ * unaffected. */
+export function applyUnifiedPatch(source: string, patch: string): { content: string; hunksApplied: number; hunkCountsRecalculated: number[] } {
   const sourceHasFinalNewline = source.endsWith("\n");
   const sourceLines = source.split("\n");
   if (sourceHasFinalNewline) sourceLines.pop();
@@ -151,6 +161,7 @@ export function applyUnifiedPatch(source: string, patch: string): { content: str
   let sourceCursor = 0;
   let patchCursor = 0;
   let hunksApplied = 0;
+  const hunkCountsRecalculated: number[] = [];
 
   while (patchCursor < patchLines.length) {
     const header = patchLines[patchCursor];
@@ -168,6 +179,7 @@ export function applyUnifiedPatch(source: string, patch: string): { content: str
     patchCursor += 1;
     let removed = 0;
     let added = 0;
+    let verified = 0;
     while (patchCursor < patchLines.length && !patchLines[patchCursor].startsWith("@@")) {
       const line = patchLines[patchCursor];
       if (line === "\\ No newline at end of file") { patchCursor += 1; continue; }
@@ -176,10 +188,10 @@ export function applyUnifiedPatch(source: string, patch: string): { content: str
       const text = line.slice(1);
       if (marker === " ") {
         if (sourceLines[sourceCursor] !== text) throw new Error(`File patch rejected: context mismatch at old line ${sourceCursor + 1}; patch expected ${JSON.stringify(text.slice(0, 240))}; file contains ${JSON.stringify(sourceLines[sourceCursor]?.slice(0, 240) ?? "<end of file>")}. Regenerate from the exact current preimage; do not relax matching.`);
-        output.push(text); sourceCursor += 1; removed += 1; added += 1;
+        output.push(text); sourceCursor += 1; removed += 1; added += 1; verified += 1;
       } else if (marker === "-") {
         if (sourceLines[sourceCursor] !== text) throw new Error(`File patch rejected: removal mismatch at old line ${sourceCursor + 1}; patch expected ${JSON.stringify(text.slice(0, 240))}; file contains ${JSON.stringify(sourceLines[sourceCursor]?.slice(0, 240) ?? "<end of file>")}. Regenerate from the exact current preimage; do not relax matching.`);
-        sourceCursor += 1; removed += 1;
+        sourceCursor += 1; removed += 1; verified += 1;
       } else if (marker === "+") {
         output.push(text); added += 1;
       } else {
@@ -190,11 +202,14 @@ export function applyUnifiedPatch(source: string, patch: string): { content: str
     const expectedRemoved = Number(match[2] ?? 1);
     const expectedAdded = Number(match[4] ?? 1);
     if (removed !== expectedRemoved || added !== expectedAdded) {
-      throw new Error(`File patch rejected: hunk count mismatch; expected -${expectedRemoved}/+${expectedAdded}, received -${removed}/+${added}.`);
+      // A zero old count moves the anchor (it names the line before the hunk), so
+      // a hunk that claims no base lines but has some is never recalculated.
+      if (verified > 0 && expectedRemoved > 0) hunkCountsRecalculated.push(hunksApplied + 1);
+      else throw new Error(`File patch rejected: hunk count mismatch; expected -${expectedRemoved}/+${expectedAdded}, received -${removed}/+${added}.`);
     }
     hunksApplied += 1;
   }
   if (!hunksApplied) throw new Error("File patch rejected: no unified-diff hunks were found.");
   output.push(...sourceLines.slice(sourceCursor));
-  return { content: `${output.join("\n")}${sourceHasFinalNewline ? "\n" : ""}`, hunksApplied };
+  return { content: `${output.join("\n")}${sourceHasFinalNewline ? "\n" : ""}`, hunksApplied, hunkCountsRecalculated };
 }

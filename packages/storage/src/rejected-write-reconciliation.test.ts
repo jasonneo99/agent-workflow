@@ -100,7 +100,7 @@ test('real patch executor emits both qualifying errors before changing the targe
  const target='example.txt',original='old\n',expectedHash=createHash('sha256').update(original).digest('hex');
  await fs.writeFile(path.join(cwd,target),original);
  const project=projectConfigSchema.parse({project:{name:'synthetic-reconciliation'},actions:{allowed_write_paths:[target]}});
- for(const request of [{patch:'@@ -1 +1 @@\n-old\n+new\n+extra\n',expectedHash},{patch:'@@ -1 +1 @@\n-old\n+new\n',expectedHash:'0'.repeat(64)},{patch:'@@ -1 +1 @@\n expected-different\n',expectedHash}]){
+ for(const request of [{patch:'@@ -1,0 +2,1 @@\n+new\n+extra\n',expectedHash},{patch:'@@ -1 +1 @@\n-old\n+new\n',expectedHash:'0'.repeat(64)},{patch:'@@ -1 +1 @@\n expected-different\n',expectedHash}]){
  const p={...proof,target,...request};p.idempotencyKey=actionIdempotencyKey({...p,actionType:'file_write',payload:JSON.stringify(request)});
  let error='';try{await executeAllowedFilePatch({relativePath:target,...request,cwd,project});}catch(e){error=(e as Error).message;}
  assert.equal(deterministicPrewriteRejection(p,error),true,error);

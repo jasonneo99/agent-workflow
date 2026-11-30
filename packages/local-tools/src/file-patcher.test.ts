@@ -108,3 +108,19 @@ test('large-file patch recovery never overrides blocked scopes or shared inode a
   await assert.rejects(executeAllowedFilePatch({relativePath:'src/shared.ts',patch:'@@ -1 +1 @@\n-old\n+new\n',expectedHash:sha256(Buffer.from('old\n')),cwd,project:projectConfigSchema.parse({...config,actions:{...config.actions,allowed_write_paths:['src/shared.ts']}})}),/unshared regular/);
   assert.equal(await readFile(path.join(cwd,'private.ts'),'utf8'),'old\n');
 });
+
+test("hunks with wrong line counts apply when every base line matches exactly", () => {
+  const source = "one\ntwo\nthree\nfour\n";
+  // Header claims -2/+2 but the body has three base lines and three new lines.
+  const result = applyUnifiedPatch(source, "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n three\n");
+  assert.equal(result.content, "one\nTWO\nthree\nfour\n");
+  assert.deepEqual(result.hunkCountsRecalculated, [1]);
+  // Exact counts report nothing recalculated.
+  assert.deepEqual(applyUnifiedPatch(source, "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n").hunkCountsRecalculated, []);
+  // Matching stays strict: a wrong count does not excuse a wrong line.
+  assert.throws(() => applyUnifiedPatch(source, "@@ -1,2 +1,2 @@\n one\n-TWO\n+2\n three\n"), /removal mismatch/u);
+  assert.throws(() => applyUnifiedPatch(source, "@@ -1,9 +1,9 @@\n one\n-two\n+2\n tree\n"), /context mismatch/u);
+  // A hunk that verifies no base line, or claims zero base lines, keeps strict counts.
+  assert.throws(() => applyUnifiedPatch(source, "@@ -1,0 +2,3 @@\n+new\n"), /count mismatch/u);
+  assert.throws(() => applyUnifiedPatch(source, "@@ -1,0 +2,1 @@\n two\n+new\n"), /mismatch/u);
+});
