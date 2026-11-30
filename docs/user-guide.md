@@ -917,6 +917,23 @@ Inspect a specific run with artifacts:
 npm run agentflow -- status --run <run-id> --artifacts
 ```
 
+### Stuck items
+
+`npm run status` ends with a one-line count of stuck items when there are any:
+runs blocked or failed for more than 72 hours that nothing will move on its
+own. A run is not counted while it has a pending approval, a later attempt in
+the same family, a dismissal or withdrawal receipt, or a coordinator that owns
+it. Each item is labelled by where the block lives:
+
+- **host**: Docker, provider availability or another host-level outage;
+- **project**: setup gaps, policy or pre-existing test-suite failures;
+- **item**: everything else, such as a verification failure the item caused.
+
+The dashboard's `/stuck-items` page (linked from `/queue-status`) and
+`/api/stuck-items?hours=<n>` list the items with the recorded reason and a
+suggested next step. The sweep is read-only: it never cancels, requeues or
+edits a run.
+
 Summarize a run into a decision-ready report:
 
 ```bash

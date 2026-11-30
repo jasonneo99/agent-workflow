@@ -1,5 +1,6 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
+export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
 export { recurringBatchPauseReason, resumeRecurringBatch, RecurringBatchPausedError } from "./recurring-batch-guard.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,

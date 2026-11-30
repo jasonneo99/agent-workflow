@@ -14,7 +14,7 @@ import { type EvaluationObservation, type EvaluationScoringProfile, buildEvaluat
 import { formatObservabilityReport } from "../../../../packages/observability/src/index.js";
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
-import { acquireWorkIntent, dismissFailedWorkflowRun, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
+import { acquireWorkIntent, dismissFailedWorkflowRun, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
 import { authorizeCoordinatorHistoryAction, COORDINATOR_HISTORY_ARCHIVE_CONFIRMATION, COORDINATOR_HISTORY_RESTORE_CONFIRMATION, prepareCoordinatorHistoryAction } from "../../../../packages/storage/src/coordinator-history-archive.js";
 import { buildWorkflowGraphReport, formatWorkflowGraphReport } from "../../../../packages/workflow-inspector/src/index.js";
 import { type RunEta, estimateRunEta } from "../dashboard/run-eta.js";
@@ -952,6 +952,11 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         const eta = estimateRunEta({ run, tasks: [{ status: run.status }], historicalRuns: runs });
         console.log(`${run.id} ${run.status} ${run.workflowId} ETA=${formatRunEta(eta)} - ${options.full ? run.task : oneLineTask(run.task)}`);
       }
+      // Read-only sweep: items blocked or failed for days that nothing will move on its own.
+      try {
+        const stuck = summarizeStuckItems(await listStuckItems({ olderThanHours: STUCK_ITEM_HOURS, limit: 500 }));
+        if (stuck.total) console.log(`\nStuck items (blocked or failed > ${STUCK_ITEM_HOURS}h): ${stuck.total} — host ${stuck.host}, project ${stuck.project}, item ${stuck.item}. Labels and next steps: /stuck-items on the dashboard.`);
+      } catch { /* The run list stays usable when the sweep is unavailable. */ }
     });
 
   program
