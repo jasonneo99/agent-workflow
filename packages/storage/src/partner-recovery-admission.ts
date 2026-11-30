@@ -41,13 +41,13 @@ function validRecipe(r:VerificationRecipe,paths:readonly string[]):boolean {
  * allowlist are not proof that a behavioral recipe can execute. */
 export function materializeVerificationRecipes(project:ProjectConfig,paths:readonly string[]):string[]{
  return [...new Set((project.actions.verification_recipes??[]).filter(r=>validRecipe(r,paths)).flatMap(r=>r.commands))]
-  .filter(c=>{try{assertCommandAllowed(c,project);return true;}catch{return false;}});
+  .filter(c=>{try{assertCommandAllowed(c,project,{explicitOnly:true});return true;}catch{return false;}});
 }
 export function planPartnerAdmission(project:ProjectConfig,paths:readonly string[]){
  if(!exactPartnerPaths(paths)||!paths.length)throw Error('Exact source/test scope required for repair admission');
  const tests=paths.filter(testPath),separateTests=tests.filter(separateAcceptance),offlineTests=tests.filter(p=>!separateAcceptance(p)),declared=materializeVerificationRecipes(project,paths);
  const allowed=[...declared,...project.actions.allowed_commands.filter(c=>{const p=commandTest(c);return p!==null&&tests.includes(p);})]
-  .filter(c=>{try{assertCommandAllowed(c,project);return true;}catch{return false;}});
+  .filter(c=>{try{assertCommandAllowed(c,project,{explicitOnly:true});return true;}catch{return false;}});
  const missingTests=tests.filter(p=>!allowed.some(c=>commandTest(c)===p));
  const commands=tests.map(p=>allowed.find(c=>commandTest(c)===p)??(p.endsWith('.py')?`python3 -m unittest discover -s tests -p ${p.slice(6)} -v`:`node --import tsx --test ${p}`));
  const approvalCommands=commands.filter(target=>project.policies.require_approval_for_external_actions

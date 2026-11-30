@@ -146,7 +146,7 @@ export function partnerRecoveryCommands(project:ProjectConfig,paths:readonly str
  const commitCapability=project.execution.repair_commits?.enabled&&project.actions.allowed_commands.includes(REPAIR_COMMIT_COMMAND)?[REPAIR_COMMIT_COMMAND]:[];
  const candidates=[...environmentCapability,...commitCapability,...legacyOfflineCommands(project,paths),...pythonTests.map(p=>`python3 -m unittest discover -s tests -p ${p.slice('tests/'.length)} -v`),...paths.filter(p=>/^[A-Za-z0-9_./-]+\.test\.[cm]?[jt]s$/u.test(p))
   .flatMap(p=>[`node --import tsx --test ${p}`,`node --test ${p}`])];
- return [...new Set(candidates)].filter(c=>{try{assertCommandAllowed(c,project);return true;}catch{return false;}});
+ return [...new Set(candidates)].filter(c=>{try{assertCommandAllowed(c,project,{explicitOnly:true});return true;}catch{return false;}});
 }
 
 export function partnerRecoveryWorkflow(worker:Awaited<ReturnType<typeof loadAgents>>[number],project:ProjectConfig,template?:WorkflowDefinition,sourceRepair=true):WorkflowDefinition {

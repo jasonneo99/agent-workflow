@@ -8,6 +8,7 @@ import {prepareScopedCommandSandbox} from './scoped-command-sandbox.js';
 import {verificationRecipeEvidence,type VerificationRecipeEvidence} from './verification-recipe-evidence.js';
 import {assertWorkerCommand} from './controller-commands.js';
 import {assertFileReadAllowed} from './file-reader.js';
+import {assertReadOnlyProbeFiles,hardenedReadOnlyProbeArgv,readOnlyProbeAllowed,testFlagVariantAllowed} from './read-only-commands.js';
 import {verificationCommandMatches} from '../../run-environments/src/evidence.js';
 import { runEnvironmentCommand, selectEnvironment, type EnvironmentContext, type EnvironmentEvidence, type EnvironmentResult } from '../../run-environments/src/index.js';
 
@@ -61,7 +62,9 @@ export async function probeCommandExecutionCapabilities():Promise<ExecutionCapab
   } finally { await fs.rm(cwd,{recursive:true,force:true}); }
 }
 
-export function assertCommandAllowed(commandLine: string, project: ProjectConfig): void {
+/** `explicitOnly` admits only the project's own allowlist entries, for callers
+ * that derive a new policy from it and must not widen it. */
+export function assertCommandAllowed(commandLine: string, project: ProjectConfig, options: { explicitOnly?: boolean } = {}): void {
   const normalized = normalizeCommand(commandLine);
 
   if (containsShellMetacharacters(normalized)) {
@@ -78,7 +81,8 @@ export function assertCommandAllowed(commandLine: string, project: ProjectConfig
     }
   }
 
-  const allowed = project.actions.allowed_commands.some((pattern) => matchesPattern(normalized, pattern));
+  const allowed = project.actions.allowed_commands.some((pattern) => matchesPattern(normalized, pattern))
+    || (options.explicitOnly !== true && builtInReadOnlyAdmission(normalized, project) !== null);
   if (!allowed) {
     throw new Error(`Command is not allowed by project policy: ${normalized}`);
   }
@@ -98,6 +102,8 @@ export async function executeAllowedCommand(input: {
   const admittedGit = await admitManagedGitCommand({commandLine,cwd:input.cwd,project:input.project,
     managedSource:input.environmentContext?.managedSource===true||input.environmentContext?.requireEnvironment===true});
   const {managedGitRead}=admittedGit;
+  const readOnlyProbe=!input.project.actions.allowed_commands.some(pattern=>matchesPattern(commandLine,pattern))&&builtInReadOnlyAdmission(commandLine,input.project)==='read-only-probe';
+  if(readOnlyProbe)await assertReadOnlyProbeFiles(argv,input.cwd);
   if (argv.join("\0") !== splitCommand(commandLine).join("\0")) {
     const moduleIndex = argv[1] === "-B" ? 2 : 1;
     const prefix = argv.slice(0, moduleIndex + 2);
@@ -153,7 +159,7 @@ export async function executeAllowedCommand(input: {
     return { ...observed, commandLine, cwd: input.cwd, ...(verificationRecipe ? { verificationRecipe } : {}) };
   }
 
-  const executionArgv=managedGitRead?admittedGit.executionArgv:argv;
+  const executionArgv=managedGitRead?admittedGit.executionArgv:readOnlyProbe?hardenedReadOnlyProbeArgv(argv):argv;
   const sandbox=await prepareScopedCommandSandbox({enabled:input.project.actions.isolate_command_writes===true,nativePty:input.project.actions.isolate_command_writes===true && (input.project.actions.scoped_native_pty_commands??[]).includes(commandLine),argv:executionArgv,env:createProjectCommandEnv()});
   try{return await new Promise<CommandExecutionResult>((resolve, reject) => {
     const child = spawn(sandbox.argv[0], sandbox.argv.slice(1), {
@@ -320,6 +326,16 @@ export function withDeveloperToolPath(currentPath: string | undefined): string {
   const prefixes = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   const existing = (currentPath ?? "").split(":").filter(Boolean);
   return [...prefixes, ...existing.filter((entry) => !prefixes.includes(entry))].join(":");
+}
+
+/** Built-in admission for commands without their own allowlist entry: the
+ * curated read-only probe tier, or a flag-only variant of an allowed test
+ * command. Only reached after metacharacter, server and blocked checks. */
+function builtInReadOnlyAdmission(commandLine: string, project: ProjectConfig): "read-only-probe" | "test-flag-variant" | null {
+  const argv = splitCommand(commandLine);
+  if (readOnlyProbeAllowed(argv, project)) return "read-only-probe";
+  if (testFlagVariantAllowed(commandLine, argv, project)) return "test-flag-variant";
+  return null;
 }
 
 function matchesPattern(commandLine: string, pattern: string): boolean {

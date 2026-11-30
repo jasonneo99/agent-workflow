@@ -18,7 +18,7 @@ export function legacyOfflineCommands(project:z.infer<typeof projectConfigSchema
  });
  const python=paths.filter(p=>/^[A-Za-z0-9_./-]+\.py$/u.test(p)&&!p.split('/').some(v=>!v||v==='.'||v==='..'));
  const candidates=[...focused,...materializeVerificationRecipes(project,paths),...python.map(p=>`python3 -m py_compile ${p}`),'git diff --check'];
- return [...new Set(candidates)].filter(command=>{try{assertCommandAllowed(command,project);return true;}catch{return false;}});
+ return [...new Set(candidates)].filter(command=>{try{assertCommandAllowed(command,project,{explicitOnly:true});return true;}catch{return false;}});
 }
 
 /** Compilation is not regression execution; never synthesize a test grant. */

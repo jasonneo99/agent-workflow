@@ -1474,6 +1474,13 @@ npm run agentflow -- request-approval \
 
 Use **Settings → Trusted commands** to manage command allowlist patterns independently from approval shortcuts. Project patterns are stored in the selected project's `.agent-workflow/project.yaml` under `actions.allowed_commands`. Global patterns are private to the current machine and stored in `~/.config/agent-workflow/trusted-commands.yaml`; set `AGENTFLOW_TRUSTED_COMMANDS_FILE` to override that location. Patterns such as `gh *` and `npm *` use the existing command-policy matcher. Blocked commands always win, and trusting a command does not bypass approval thresholds, role gates, execution claims, or immutable run policy snapshots.
 
+Two kinds of command are admitted without their own `allowed_commands` entry, after the same shell-metacharacter rejection, long-running-server check and blocked patterns (an explicit blocked pattern still wins):
+
+- **Read-only probes:** `git status`, `git diff`, `git log` and `git show` (no `--output`, external diff, textconv, `--no-index`, `-c` or paths outside the checkout; diff, show and log run with `--no-ext-diff --no-textconv`), `ls`, `cat <files>`, `grep`/`rg <pattern> <files>` on named regular files only (no recursion, pattern files, preprocessors or archive search), and `test -e|-f|-d|-s|-r <path>`. Every path must pass the project's file-read policy, so `.env`, keys and `.git` stay unreadable.
+- **Flag variants of allowed test commands:** when `npm test`, `npm run test…`, `node --test`, `python3 -m pytest`/`unittest`, `pytest`, `go test`, `cargo test` or `swift test` is allowed exactly, the same command plus flags only (for example `python3 -m pytest -x -q`) is allowed. Extra paths, plugins (`-p`), module loaders (`--import`, `--require`), evaluation flags (`-e`, `-c`) and output/config relocation flags are not.
+
+Pushes, deploys, publishes, installs and any other mutation are never admitted this way, and the write sandbox and run-environment selection still apply.
+
 Use narrowly scoped approval rules for recurring low-risk local actions that should still be policy controlled but do not need a fresh click every time. Rules live in `.agent-workflow/project.yaml`, are included in each run's immutable policy snapshot, and only match actions that already pass `allowed_commands` or `allowed_write_paths` plus the blocklists.
 
 The Learning settings approval-autopilot switch also persists its threshold as
