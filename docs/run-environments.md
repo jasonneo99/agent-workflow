@@ -309,3 +309,31 @@ copied only from the enrolled acceptance contract; a source-only task acquires
 no deployment requirement. Readiness or source success never promotes an
 installation, launch or visible-UI requirement to accepted, grants delivery
 authority, or replaces the original task's completion gates.
+
+### Pre-change verification baseline
+
+A repair stage's first run of each verification command on its clean parent
+revision, before the run has written anything, is that command's baseline. It
+costs no extra execution, because it reuses a check the stage already ran.
+The baseline keeps the failing tests' names and failure lines on the command's
+action result (`baselineObservation`).
+
+A later failure of the same command is then classified:
+
+- **New failures or failures in touched files** belong to the item and block it
+  as before. The block reason names those tests and counts the older ones.
+- **Only pre-existing failures** are recorded as `preexisting_test_failures`
+  and flag the project once per failure set with a
+  `project_test_suite_repair_needed` receipt (a "fix the test suite" item; it
+  never queues work by itself). The command is waived from the completion
+  gates only when another verification command, usually the focused test for
+  the touched files, passed for the current source. Without that passing
+  evidence the item still blocks, and the reason says the failures pre-date it.
+- **Anything that cannot be compared exactly** (no baseline, timeouts,
+  truncated output, failures that cannot be identified by test name) stays the
+  item's failure.
+
+An item whose fix is already present, whose focused tests pass and which
+changes nothing therefore completes as a verified no-change result even when
+the wider suite has unrelated failures. A stage that writes before running a
+check has no baseline for it, so that check's failures stay the item's.

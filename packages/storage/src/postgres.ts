@@ -1,4 +1,5 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
+export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,
   requeueClaimedWorkflowTask, deferWorkflowTaskForHost, hostWaitDelaySeconds, HOST_WAIT_SCHEDULE_SECONDS,

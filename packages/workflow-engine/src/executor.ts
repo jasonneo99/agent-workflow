@@ -7,6 +7,9 @@ export { boundedProjectFileSearch, boundedProjectFileSearchResult } from "./proj
 import path from "node:path";
 import os from "node:os";
 import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
+import { failureFingerprint } from "../../run-environments/src/baseline-verification.js";
+import { baselineBlockDetail, compareCommandWithBaseline, hasVerificationBaseline, sameCommand, verificationBaselineObservation, verificationBaselines,
+  waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 import { inspectStageWritePostimages, reconstructRunWriteFootprint } from "./continuation-ownership.js";
 import { acceptanceGate } from "../../storage/src/acceptance.js";
 import { getWorkflowAcceptanceDecision } from "../../storage/src/postgres.js";
@@ -67,6 +70,7 @@ import {
   requeueExpiredWorkflowTaskLeases,
   requeueClaimedWorkflowTask,
   deferWorkflowTaskForHost,
+  recordProjectTestSuiteRepairNeeded,
   renewWorkflowTaskLease,
   assertWorkflowTaskLease,
   requestActionApproval,
@@ -343,6 +347,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       const route = await selectModelRoute(stageInput, { allowedProviderIds: options?.providerIds });
       const assertStageGuard = await createRenewingStageAuthority({ projectId: task.projectRootUri, runId: task.runId, stageId: task.stageId, workflowId: task.workflowId, agentId: task.agentId, providerId: route.providerId, project, evidence: task.compiledBrief || task.stageGoal, leaseSeconds, assertLeaseOwned });
       attemptedProviderId = route.providerId;
+      const priorStageActionResults = (task.priorStageArtifacts ?? []).flatMap(stage => Array.isArray(stage.artifact.actionResults) ? stage.artifact.actionResults as unknown[] : []);
       const memoryContext = await buildMemoryContextForStage({
         projectId: localProjectRootUri,
         stageGoal: task.stageGoal,
@@ -1144,9 +1149,30 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             break verifyActionRounds;
           }
           await dismissSupersededActionApprovals({ runId: task.runId, taskId: task.taskId, actionType: "local_command", target: commandLine, actor: task.workerId! });
+          // Pre-change verification baseline: a repair stage's first run of a
+          // command on its clean parent, before any write in this run, is kept
+          // so that later failures can be told apart from older ones.
+          const baselines = verificationBaselines(actionResults, priorStageActionResults);
+          const needsBaseline = Boolean(repairParent) && !hasVerificationBaseline(baselines, commandLine);
+          const commandFailed = commandResult.exitCode !== 0 || commandResult.timedOut;
+          const runFootprint = needsBaseline || (baselines.length && commandFailed)
+            ? [...(await reconstructRunWriteFootprint(task.runId, localProjectRootUri)).keys()] : null;
+          const baselineObservation = needsBaseline && runFootprint?.length === 0 ? verificationBaselineObservation(commandResult, artifactUri) : undefined;
+          const baselineComparison = !baselineObservation && commandFailed && runFootprint?.length
+            ? compareCommandWithBaseline(baselines, commandResult, runFootprint) : undefined;
+          if (baselineComparison?.status === "preexisting-only") {
+            const fingerprint = failureFingerprint(normalizeActionText(commandLine), baselineComparison.preexisting);
+            await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, actionType: "preexisting_test_failures", target: commandLine,
+              summary: baselineComparison.reason, artifactKind: "preexisting_test_failures",
+              artifactContent: { level: "project", commandLine, fingerprint, failures: baselineComparison.preexisting,
+                baselineArtifactUri: baselines.find(item => sameCommand(item.commandLine, commandLine))?.artifactUri ?? null, commandArtifactUri: artifactUri } });
+            await recordProjectTestSuiteRepairNeeded({ runId: task.runId, agentId: task.agentId, command: normalizeActionText(commandLine), fingerprint, failures: baselineComparison.preexisting });
+          }
           actionResults.push({
             type: "local_command",
             commandLine,
+            ...(baselineObservation ? { baselineObservation } : {}),
+            ...(baselineComparison ? { baselineComparison } : {}),
             artifactUri,
             exitCode: commandResult.exitCode,
             timedOut: commandResult.timedOut,
@@ -1374,7 +1400,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           continue verifyActionRounds;
         }
         await refreshCompletionEvidence();
-        const acceptanceGap = routedStageInput.acceptanceContract ? null : (verificationCompletionReason(routedStageInput, actionResults)
+        const acceptanceGap = routedStageInput.acceptanceContract ? null : (verificationCompletionReason(routedStageInput, withoutWaivedCommands(actionResults, waivedVerificationCommands(actionResults)))
           ?? completionReason({ ...output, artifact: { ...output.artifact, actionResults }, requestedCommands: [], requestedFileWrites: [] }));
         const successfulWritesThisRound = actionResults.slice(writeActionStart).filter((action) => {
           const result = action as { type?: string; artifactUri?: string };
@@ -1566,12 +1592,24 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       await refreshCompletionEvidence();
       const typedDecision = routedStageInput.acceptanceContract && typedGate
         ? await getWorkflowAcceptanceDecision(task.runId, output.artifact, typedGate) : undefined;
-      const verificationViolation = pendingEvidenceReason(output)
-        ?? currentSourceVerificationReason(pipelineVerificationCommands,actionResults)
+      // Failures that only repeat the pre-change baseline do not block when
+      // another verification command passed for the current source.
+      const waivedCommands = waivedVerificationCommands(actionResults);
+      const gatedActionResults = withoutWaivedCommands(actionResults, waivedCommands);
+      const gatedVerificationCommands = pipelineVerificationCommands.filter(command => !waivedCommands.has(normalizeActionText(command)));
+      const ungatedViolation = pendingEvidenceReason(output)
+        ?? currentSourceVerificationReason(gatedVerificationCommands,gatedActionResults)
         ?? (routedStageInput.acceptanceContract
           ? (typedDecision?.mode === "legacy" ? "Enrolled acceptance contract is unavailable." : typedDecision?.reason ?? null)
           : completionReason({ ...output, artifact: { ...output.artifact, actionResults }, requestedCommands: [], requestedFileWrites: [] })
-            ?? verificationCompletionReason(routedStageInput, actionResults));
+            ?? verificationCompletionReason(routedStageInput, gatedActionResults));
+      const baselineDetail = ungatedViolation ? baselineBlockDetail(actionResults) : null;
+      const verificationViolation = ungatedViolation && baselineDetail ? `${ungatedViolation} ${baselineDetail}` : ungatedViolation;
+      if (waivedCommands.size && !verificationViolation) {
+        await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, actionType: "verification_baseline_waiver", target: task.stageId,
+          summary: `Waived pre-existing failures of ${[...waivedCommands].join(", ")}; another verification command passed for the current source.`,
+          artifactKind: "verification_baseline_waiver", artifactContent: { commands: [...waivedCommands] } });
+      }
       if (verificationViolation) {
         await blockWorkflowTask({
           taskId: task.taskId,

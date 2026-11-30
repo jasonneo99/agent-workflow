@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
+import { baselineBlockDetail, compareCommandWithBaseline, failureExcerpt, hasVerificationBaseline, verificationBaselineObservation, verificationBaselines,
+  waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
+
+const result = (commandLine: string, exitCode: number, stdout = ""): CommandExecutionResult =>
+  ({ commandLine, cwd: "/work", exitCode, signal: null, stdout, stderr: "", durationMs: 1, timedOut: false });
+const observation = verificationBaselineObservation(result("npm test", 1, "collected 9 items\nFAILED tests/test_old.py::test_flaky - boom\n"), "db://artifact/1");
+const baseline = { type: "local_command", commandLine: "npm test", exitCode: 1, timedOut: false, baselineObservation: observation };
+const baselines = [observation];
+
+test("the first pre-write observation per command is the run's baseline", () => {
+  assert.deepEqual(observation.failedTests, ["tests/test_old.py::test_flaky"]);
+  assert.equal(observation.failureExcerpt, "FAILED tests/test_old.py::test_flaky - boom", "only failure lines are kept");
+  const later = { ...baseline, baselineObservation: { ...observation, failedTests: [] } };
+  assert.deepEqual(verificationBaselines([later], [baseline]), [observation], "an earlier stage's baseline wins");
+  assert.equal(hasVerificationBaseline(baselines, "npm  test"), true);
+  assert.equal(hasVerificationBaseline(baselines, "npm run lint"), false);
+  assert.equal(failureExcerpt({ stdout: "x".repeat(10) + "\n" + "FAILED a::b\n".repeat(3000), stderr: "" }).truncated, true);
+});
+
+test("a repeated baseline failure is waived only beside a passing verification command", () => {
+  const comparison = compareCommandWithBaseline(baselines, result("npm test", 1, "FAILED tests/test_old.py::test_flaky - boom\n"), ["src/app.py"]);
+  assert.equal(comparison?.status, "preexisting-only");
+  assert.equal(compareCommandWithBaseline(baselines, result("npm test", 0), []), undefined, "a pass needs no comparison");
+  assert.equal(compareCommandWithBaseline(baselines, result("npm run lint", 1), []), undefined, "a command without a baseline is not compared");
+
+  const suite = { type: "local_command", commandLine: "npm test", exitCode: 1, timedOut: false, verificationRecipe: { status: "failed" }, baselineComparison: comparison };
+  assert.equal(waivedVerificationCommands([baseline, suite]).size, 0, "no passing focused evidence, no waiver");
+  const focused = { type: "local_command", commandLine: "python3 -m pytest tests/test_app.py", exitCode: 0, timedOut: false, verificationRecipe: { status: "passed" } };
+  const waived = waivedVerificationCommands([baseline, suite, focused]);
+  assert.deepEqual([...waived], ["npm test"]);
+  assert.deepEqual(withoutWaivedCommands([baseline, suite, focused], waived), [focused], "the failing baseline run is waived with the command");
+  // A later failure that is the item's own replaces the earlier waivable one.
+  const later = { ...suite, baselineComparison: compareCommandWithBaseline(baselines, result("npm test", 1, "FAILED tests/test_old.py::test_flaky\nFAILED tests/test_app.py::test_new\n"), []) };
+  assert.equal(waivedVerificationCommands([baseline, suite, focused, later]).size, 0);
+  assert.match(baselineBlockDetail([suite, later])!, /introduced or touched: tests\/test_app\.py::test_new; 1 other failure/u);
+  assert.match(baselineBlockDetail([suite])!, /already failed before the change \(tests\/test_old\.py::test_flaky\); a project test-suite repair item/u);
+  assert.equal(baselineBlockDetail([focused]), null);
+});

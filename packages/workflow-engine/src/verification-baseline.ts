@@ -1,0 +1,119 @@
+/** Pre-change verification baselines for repair stages.
+ *
+ * A repair stage's first run of a verification command on its clean parent,
+ * before any write in the run, is that command's baseline; it costs no extra
+ * execution. A later failure of the same command is attributed to the item
+ * only when it adds failures, or fails in a file the item touched. A command
+ * whose failures all pre-date the item is waived from the completion gates
+ * only when another verification command passed for the current source, so an
+ * item never integrates without any passing behavioral evidence. */
+
+import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
+import { compareWithBaseline, failedTestIds, type BaselineComparison } from "../../run-environments/src/baseline-verification.js";
+import { normalizeActionText } from "./action-receipts.js";
+
+/** Only failure lines are kept, bounded, so continuations stay small. */
+export const BASELINE_EXCERPT_LIMIT = 20_000;
+
+export interface BaselineObservation {
+  commandLine: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  outputTruncated: boolean;
+  failedTests: string[];
+  failureExcerpt: string;
+  artifactUri?: string;
+}
+
+type ActionLike = { type?: string; commandLine?: string; exitCode?: number | null; timedOut?: boolean;
+  verificationRecipe?: { status?: string }; baselineObservation?: BaselineObservation; baselineComparison?: BaselineComparison };
+
+export const sameCommand = (left: string, right: string) => normalizeActionText(left) === normalizeActionText(right);
+
+/** Lines that identify failing tests and where they live. */
+export function failureExcerpt(result: Pick<CommandExecutionResult, "stdout" | "stderr">): { excerpt: string; truncated: boolean } {
+  const lines = [result.stdout, result.stderr].filter(Boolean).join("\n").split(/\r?\n/u)
+    .filter(line => failedTestIds(line).length > 0 || /^\s*test at \S/u.test(line));
+  const excerpt = lines.join("\n");
+  return { excerpt: excerpt.slice(0, BASELINE_EXCERPT_LIMIT), truncated: excerpt.length > BASELINE_EXCERPT_LIMIT };
+}
+
+export function verificationBaselineObservation(result: CommandExecutionResult, artifactUri?: string): BaselineObservation {
+  const { excerpt, truncated } = failureExcerpt(result);
+  return { commandLine: result.commandLine, exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: result.outputTruncated === true || truncated,
+    failedTests: failedTestIds(excerpt), failureExcerpt: excerpt, ...(artifactUri ? { artifactUri } : {}) };
+}
+
+/** Baselines recorded in this run, from this stage or an earlier one; the first per command wins. */
+export function verificationBaselines(actionResults: readonly unknown[], priorActionResults: readonly unknown[] = []): BaselineObservation[] {
+  const found: BaselineObservation[] = [];
+  for (const value of [...priorActionResults, ...actionResults]) {
+    const observation = value && typeof value === "object" ? (value as ActionLike).baselineObservation : undefined;
+    if (observation && typeof observation.commandLine === "string" && !found.some(item => sameCommand(item.commandLine, observation.commandLine))) found.push(observation);
+  }
+  return found;
+}
+
+export const hasVerificationBaseline = (baselines: readonly BaselineObservation[], commandLine: string) =>
+  baselines.some(item => sameCommand(item.commandLine, commandLine));
+
+/** Compare a failed command with its baseline; undefined when there is none. */
+export function compareCommandWithBaseline(baselines: readonly BaselineObservation[], result: CommandExecutionResult, touchedFiles: readonly string[]): BaselineComparison | undefined {
+  if (result.exitCode === 0 && !result.timedOut) return undefined;
+  const before = baselines.find(item => sameCommand(item.commandLine, result.commandLine));
+  if (!before) return undefined;
+  const after = failureExcerpt(result);
+  return compareWithBaseline({ baseline: { exitCode: before.exitCode, timedOut: before.timedOut, outputTruncated: before.outputTruncated, output: before.failureExcerpt },
+    candidate: { exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: result.outputTruncated === true || after.truncated, output: after.excerpt },
+    touchedFiles });
+}
+
+function latestByCommand(actionResults: readonly unknown[]): Map<string, ActionLike> {
+  const latest = new Map<string, ActionLike>();
+  for (const value of actionResults) {
+    if (!value || typeof value !== "object") continue;
+    const action = value as ActionLike;
+    if (typeof action.commandLine !== "string" || !["local_command", "local_command_reused"].includes(action.type ?? "")) continue;
+    latest.set(normalizeActionText(action.commandLine), action);
+  }
+  return latest;
+}
+
+const passed = (action: ActionLike) => action.exitCode === 0 && action.timedOut === false && action.verificationRecipe?.status === "passed";
+
+/** Commands whose latest failure only repeats the baseline's, provided another
+ * verification command passed for the current source. */
+export function waivedVerificationCommands(actionResults: readonly unknown[]): Set<string> {
+  const latest = latestByCommand(actionResults);
+  const preexisting = [...latest].filter(([, action]) => action.baselineComparison?.status === "preexisting-only").map(([command]) => command);
+  if (!preexisting.length) return new Set();
+  const focusedPass = [...latest].some(([command, action]) => !preexisting.includes(command) && passed(action));
+  return focusedPass ? new Set(preexisting) : new Set();
+}
+
+/** Action results without the waived commands' observations. */
+export function withoutWaivedCommands(actionResults: unknown[], waived: ReadonlySet<string>): unknown[] {
+  if (!waived.size) return actionResults;
+  return actionResults.filter(value => !(value && typeof value === "object" && typeof (value as ActionLike).commandLine === "string"
+    && waived.has(normalizeActionText((value as ActionLike).commandLine!))));
+}
+
+const list = (values: readonly string[], limit = 5) => values.slice(0, limit).join(", ") + (values.length > limit ? ` and ${values.length - limit} more` : "");
+
+/** A sentence that separates the item's own failures from pre-existing ones. */
+export function baselineBlockDetail(actionResults: readonly unknown[]): string | null {
+  const notes: string[] = [];
+  for (const action of latestByCommand(actionResults).values()) {
+    const comparison = action.baselineComparison;
+    if (!comparison) continue;
+    if (comparison.status === "new-failures") {
+      const own = [...comparison.newFailures, ...comparison.touchedFailures];
+      notes.push(`\`${action.commandLine}\` has failures this item introduced or touched${own.length ? `: ${list(own)}` : ""}`
+        + (comparison.preexisting.length ? `; ${comparison.preexisting.length} other failure(s) already failed before the change` : ""));
+    } else if (comparison.status === "preexisting-only") {
+      notes.push(`\`${action.commandLine}\` fails only on tests that already failed before the change (${list(comparison.preexisting)}); `
+        + "a project test-suite repair item was recorded, and this item still needs one passing focused verification command to integrate");
+    }
+  }
+  return notes.length ? `Compared with the pre-change baseline: ${notes.join(". ")}.` : null;
+}

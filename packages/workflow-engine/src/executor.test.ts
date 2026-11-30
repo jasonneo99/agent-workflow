@@ -769,7 +769,8 @@ test("environmental verify failures block before the retry budget is touched", (
 test("both early completion gates include authoritative restored action results", () => {
   const source = readFileSync(new URL("./executor.ts", import.meta.url), "utf8");
   assert.ok(source.includes('actionType: "completion_contract_feedback", summary: initialCompletionViolation'));
-  assert.ok(source.includes('const acceptanceGap = routedStageInput.acceptanceContract ? null : (verificationCompletionReason(routedStageInput, actionResults)\n          ?? completionReason'));
+  // Only failures that repeat the pre-change baseline are waived beside a passing check.
+  assert.ok(source.includes('const acceptanceGap = routedStageInput.acceptanceContract ? null : (verificationCompletionReason(routedStageInput, withoutWaivedCommands(actionResults, waivedVerificationCommands(actionResults)))\n          ?? completionReason'));
   assert.ok(source.includes('const completionReason=(candidate:StageExecutionOutput)=>unfulfilledCompletionReason(routedStageInput,candidate,runtimeCompletionEvidence)'));
   assert.ok(source.includes('runtimeCompletionEvidence={};'));
   assert.ok(source.includes('await verifyLegacyNoChangeRecovery(noChangeInput)'));
