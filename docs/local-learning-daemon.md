@@ -259,6 +259,13 @@ child tasks left. Mixed completed/cancelled runs become `completed`.
 All-cancelled runs become `cancelled`. Every repair writes a
 `stale_run_reconciled` receipt.
 
+Reconciliation locks candidate runs in id order and skips a run that another
+transaction holds (`FOR UPDATE SKIP LOCKED`); a skipped run reports
+`updated: false` and is picked up by a later pass. If PostgreSQL still aborts
+the pass as a deadlock victim (SQLSTATE `40P01`), the whole pass is retried
+once. The dashboard's run withdrawal locks its multi-row targets in a fixed
+order and is retried once on the same error.
+
 The default is on:
 
 ```bash

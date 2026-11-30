@@ -1,5 +1,6 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
+export { DEADLOCK_DETECTED, isDeadlockError, withDeadlockRetry } from "./deadlock-retry.js";
 export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
 export { recurringBatchPauseReason, resumeRecurringBatch, RecurringBatchPausedError } from "./recurring-batch-guard.js";
 export {
@@ -23,6 +24,7 @@ import { resolveExecutionPolicy } from "../../policy-engine/src/index.js";
 import { completedStageProvidesPinnedBuildEvidence } from "../../model-providers/src/quality.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { withDeadlockRetry } from "./deadlock-retry.js";
 import { withClient } from "./client.js";
 import { coordinatedSchemaMigration } from "./schema-migration.js";
 import { commandEvidencePacket } from "./command-evidence.js";
@@ -831,8 +833,10 @@ export async function reconcileStaleTerminalWorkflowRuns(input: {
   limit?: number;
   actor?: string;
 }): Promise<StaleRunReconciliationResult> {
-  const candidates = await listStaleTerminalWorkflowRuns(input.limit ?? 50);
-  const reconciled: StaleRunReconciliationResult["reconciled"] = [];
+  // Lock candidate runs in one fixed order (by id) so this lane cannot form a
+  // lock cycle with another multi-run writer.
+  const candidates = (await listStaleTerminalWorkflowRuns(input.limit ?? 50)).sort((a, b) => a.runId.localeCompare(b.runId));
+  let reconciled: StaleRunReconciliationResult["reconciled"] = [];
   if (!input.execute) {
     return {
       kind: "agentflow_stale_run_reconciliation_result",
@@ -843,7 +847,10 @@ export async function reconcileStaleTerminalWorkflowRuns(input: {
     };
   }
 
-  await withClient(async (client) => {
+  // A run another transaction holds is skipped (reported updated: false) and
+  // picked up by a later pass; a detected deadlock retries the whole pass once.
+  await withDeadlockRetry(() => withClient(async (client) => {
+    reconciled = [];
     await client.query("begin");
     try {
       for (const candidate of candidates) {
@@ -878,7 +885,7 @@ export async function reconcileStaleTerminalWorkflowRuns(input: {
                    and completed_task.status = 'completed'
                ))
              )
-           for update`,
+           for update of wr skip locked`,
           [candidate.runId, candidate.recommendedStatus]
         );
         let updated = false;
@@ -943,7 +950,7 @@ export async function reconcileStaleTerminalWorkflowRuns(input: {
       await client.query("rollback");
       throw error;
     }
-  });
+  }));
 
   return {
     kind: "agentflow_stale_run_reconciliation_result",

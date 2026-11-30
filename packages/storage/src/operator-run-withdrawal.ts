@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { withClient } from "./client.js";
+import { withDeadlockRetry } from "./deadlock-retry.js";
 import { acceptanceDigest } from "./acceptance.js";
 import { appendActionReceipt } from "./receipt-writer.js";
 
@@ -27,7 +28,7 @@ function deterministicParserRejection(error:unknown):boolean {
 async function reconcileExpiredPrewriteClaims(client:Client,runId:string):Promise<number>{
   const claims=(await client.query(`select idempotency_key,target,created_at,claim_expires_at
     from side_effect_receipts where project_id=$1::text and operation='file_write' and status in('pending','uncertain')
-      and claim_expires_at<=clock_timestamp() for update`,[runId])).rows;
+      and claim_expires_at<=clock_timestamp() order by idempotency_key for update`,[runId])).rows;
   let reconciled=0;
   for(const claim of claims){
     const rejection=(await client.query(`select ar.metadata,a.uri from action_receipts ar join artifacts a
@@ -100,6 +101,10 @@ export async function withdrawUnacceptedRunOnClient(client: Client, input: Withd
   // process exits after cancellation. The exact human withdrawal is allowed to
   // close only that quiescent reservation; it does not accept or replay either
   // run and does not change their terminal statuses.
+  // Lock the assignment rows in id order before changing them, so this path
+  // and the recovery lane always take multi-row locks in the same order.
+  await client.query(`select id from queue_coordinator_assignments
+    where (source_run_id=$1::uuid or child_run_id=$1::uuid) and state='uncertain' order by id for update`,[input.runId]);
   await client.query(`update queue_coordinator_assignments set state='held'
     where (source_run_id=$1::uuid or child_run_id=$1::uuid) and state='uncertain'`,[input.runId]);
   const uri = `db://workflow_runs/${input.runId}/operator_withdrawal`;
@@ -124,8 +129,10 @@ export async function withdrawUnacceptedRunOnClient(client: Client, input: Withd
   return uri;
 }
 
-export const withdrawUnacceptedRun = (input: WithdrawRunInput) => withClient(async client => {
+// The whole transaction is retried once if PostgreSQL aborts it as a deadlock
+// victim; the aborted attempt has already rolled back.
+export const withdrawUnacceptedRun = (input: WithdrawRunInput) => withDeadlockRetry(() => withClient(async client => {
   await client.query("begin");
   try { const uri = await withdrawUnacceptedRunOnClient(client,input); await client.query("commit"); return uri; }
   catch (error) { await client.query("rollback"); throw error; }
-});
+}));
