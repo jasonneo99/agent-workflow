@@ -11,6 +11,7 @@ export {
 } from "./workflow-task-authority.js";
 export { cancelWorkflowRun, completeWorkflowTask, blockWorkflowTask, failWorkflowTask } from "./workflow-task-outcomes.js";
 import { queueCoordinatorSchemaSql } from "./queue-coordinator-schema.js";
+import { queuePartnerDecisionRepeatsSchemaSql } from "./queue-partner-decisions.js";
 import { automaticRecoveryAdmissionFenceSql, automaticRecoveryWrapperReason, automaticRepeatForbidden, noAutomaticRepeatReason } from "./no-automatic-repeat.js";
 import {assertGenericRunRecoveryAllowed,PartnerManagedRunRecoveryError} from './managed-run-recovery.js';
 import { runPipelineSchemaSql, installationRequiresRunPipeline } from './run-pipeline.js';
@@ -499,6 +500,8 @@ export async function migrateStorage(): Promise<void> {
     await client.query(`CREATE INDEX IF NOT EXISTS artifacts_task_kind_idx ON artifacts(task_id, kind)`);
     // Queue presentation reads coordinator lineage even before the coordinator runs.
     await client.query(queueCoordinatorSchemaSql);
+    // Additive: repeat counts for unchanged Queue Partner decisions.
+    await client.query(queuePartnerDecisionRepeatsSchemaSql);
   }));
 }
 

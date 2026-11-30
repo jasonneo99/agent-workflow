@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {withClient} from './client.js';
-import {recordQueuePartnerDecisionOnClient,validateQueuePartnerDecision,type QueuePartnerDecision} from './queue-partner-decisions.js';
+import {queuePartnerDecisionRepeatsSchemaSql,recordQueuePartnerDecisionOnClient,validateQueuePartnerDecision,type QueuePartnerDecision} from './queue-partner-decisions.js';
 
 const decision=():QueuePartnerDecision=>{
  const projectId=randomUUID(),runId=randomUUID();
@@ -54,5 +54,39 @@ test('actual PostgreSQL journal is append-only, scoped, intent-fenced, and quiet
   // Returning to an earlier state within that stream is still a real event.
   assert.equal((await recordQueuePartnerDecisionOnClient(c,{...outcome,state:'dependency-waiting'},intent)).recorded,true);
   assert.equal((await recordQueuePartnerDecisionOnClient(c,outcome,intent)).recorded,true);
+ }finally{await c.query('rollback');}});
+});
+test('cycling holds are counted on the earlier decision instead of appended again',async()=>{
+ for(const withCounter of [true,false])await withClient(async c=>{await c.query('begin');try{
+  const schema='partner_repeats_'+randomUUID().replaceAll('-','');
+  // Only the private schema is visible, so "without the side table" is real.
+  await c.query(`create schema ${schema};set local search_path to ${schema};
+   create table workflow_runs(id uuid primary key,project_id uuid,run_set_id uuid,status text);
+   create table work_intents(project_id text,owner text,fencing_token bigint,file_scopes jsonb,expires_at timestamptz);
+   create table artifacts(run_id uuid,kind text,uri text primary key,content jsonb,created_at timestamptz default clock_timestamp());
+   create table action_receipts(id bigserial primary key,run_id uuid,agent_id text,action_type text,target text,summary text,
+     metadata jsonb,prev_hash text,receipt_hash text,created_at timestamptz,metadata_serialization_version integer);`);
+  if(withCounter)await c.query(queuePartnerDecisionRepeatsSchemaSql);
+  const a=decision(),set=a.familyId.split(':')[1],intent={owner:'journal',fencingToken:'7'};
+  await c.query("insert into workflow_runs values($1,$2,$3,'blocked')",[a.runId,a.projectId,set]);
+  await c.query("insert into work_intents values($1,'journal',7,$2,clock_timestamp()+interval '2 minutes')",[a.projectId,JSON.stringify(['runtime/queue-partner/activity'])]);
+  const b={...a,state:'scope-authorization-required',what:'A fresh scoped baseline is required.'},cc={...a,state:'owner-input-required',what:'Owner input is required.'};
+  const first=await recordQueuePartnerDecisionOnClient(c,a,intent);
+  assert.equal((await recordQueuePartnerDecisionOnClient(c,b,intent)).recorded,true);
+  assert.equal((await recordQueuePartnerDecisionOnClient(c,cc,intent)).recorded,true);
+  // A, B, C, then A, B, C, A again: nothing new is appended.
+  for(const next of [a,b,cc,a]){const r=await recordQueuePartnerDecisionOnClient(c,next,intent);assert.equal(r.recorded,false);}
+  const repeat=await recordQueuePartnerDecisionOnClient(c,a,intent);
+  assert.equal(repeat.uri,first.uri);
+  if(withCounter){
+   assert.equal(repeat.repeatCount,3);assert.ok(repeat.lastSeenAt);
+   assert.deepEqual((await c.query('select repeat_count::int n from queue_partner_decision_repeats order by repeat_count desc')).rows.map(r=>r.n),[3,1,1]);
+  }else assert.equal(repeat.repeatCount,undefined);
+  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,3);
+  assert.equal((await c.query('select count(*)::int n from action_receipts')).rows[0].n,3);
+  // Leaving "held" is a real transition, so the next hold appends again.
+  assert.equal((await recordQueuePartnerDecisionOnClient(c,{...a,decision:'active',state:'observed-active'},intent)).recorded,true);
+  assert.equal((await recordQueuePartnerDecisionOnClient(c,b,intent)).recorded,true);
+  assert.equal((await c.query('select count(*)::int n from artifacts')).rows[0].n,5);
  }finally{await c.query('rollback');}});
 });

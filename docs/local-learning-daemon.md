@@ -802,9 +802,14 @@ indefinitely: Partner records one `owner-input-required` decision that names
 what is missing, the JSON shape of the requirements, and the
 `run ... --related-to <original> --acceptance-requirements <file>` command that
 re-queues the work. Unchanged requests are not repeated. The decision journal
-also stops recording a hold that only flaps back to the hold before it (bounded
+also stops recording a hold that repeats any hold written since the family
+last left "held", so cycles such as A, B, A, B are written once (bounded
 evidence recovery reaches a family on some passes only); every other
-transition, including held -> active -> held, is still recorded.
+transition, including held -> active -> held, is still recorded. A skipped
+repeat leaves the journal row and its receipt untouched and increments
+`repeat_count` and `last_seen_at` for that decision in the
+`queue_partner_decision_repeats` side table, which `migrate-storage` creates.
+Until that table exists, repeats are skipped without being counted.
 
 Every assignment adds receipts without rewriting original failures. The verifier
 checks original requirements, current source and governed receipt chains;
