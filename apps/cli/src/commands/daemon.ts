@@ -129,6 +129,8 @@ import { renderQueueStatusHtml } from "../dashboard/queue-status.js";
 import { renderStuckItemsHtml } from "../dashboard/stuck-items.js";
 import { listStuckItems, STUCK_ITEM_HOURS } from "../../../../packages/storage/src/stuck-items.js";
 import { buildTriageProposal } from "../../../../packages/storage/src/stuck-triage.js";
+import { renderTestLoopHtml } from "../dashboard/test-loop.js";
+import { loadTestLoopConfig, readFixItems, readLedger, summarizeThroughput, unlockedStages } from "../lib/test-loop.js";
 import { type RunEta, estimateRunEta, withWorkerAvailability } from "../dashboard/run-eta.js";
 import { publicHttpError, serializeInlineScriptJson } from "../dashboard/security.js";
 import { renderStudioHtml } from "../dashboard/studio.js";
@@ -2450,6 +2452,21 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
         });
         response.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...queueSnapshotHeaders(snapshot) }); response.end(JSON.stringify(report));
       } catch { response.writeHead(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify({ error: "Queue data is unavailable. No queue state was changed." })); }
+      return;
+    }
+
+    if (requestUrl.pathname === "/test-loop" || requestUrl.pathname === "/api/test-loop") {
+      if (request.method !== "GET") { response.writeHead(405, { allow: "GET" }); response.end(); return; }
+      if (!isTrustedLocalDashboardRequest(request)) { response.writeHead(403); response.end(); return; }
+      try {
+        // Read-only: the loop's local ledger and fix items; nothing runs from here.
+        const config = await loadTestLoopConfig(ctx.rootDir), ledger = await readLedger(ctx.rootDir), fixItems = await readFixItems(ctx.rootDir);
+        const unlocked = unlockedStages(config, ledger);
+        const view = { enabled: config.enabled, cadenceHours: config.cadence_hours, stages: config.stages.map(stage => ({ id: stage.id, unlocked: unlocked.includes(stage.id) })),
+          summary: summarizeThroughput(config, ledger, fixItems), recent: ledger.slice(-20), fixItems };
+        if (requestUrl.pathname === "/test-loop") { response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); response.end(renderTestLoopHtml(view)); return; }
+        response.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify(view));
+      } catch { response.writeHead(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify({ error: "Test loop data is unavailable." })); }
       return;
     }
 

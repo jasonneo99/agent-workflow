@@ -52,3 +52,5 @@ templates/project/docs/
 .agent-workflow/bin/
 .agent-workflow/*-recovery-*/
 codex-handoff-models-and-free-usage.md
+.agent-workflow/test-loop/
+.agent-workflow/test-loop.yaml

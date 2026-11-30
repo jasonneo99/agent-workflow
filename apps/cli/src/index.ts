@@ -27,6 +27,7 @@ import { registerQueueCoordinatorCommands } from "./commands/queue-coordinator.j
 import { registerContainerCommands } from "./commands/containers.js";
 import { registerEnvironmentCommands } from "./commands/environments.js";
 import { registerRepairCheckpointCommand } from "./commands/repair-checkpoint.js";
+import { registerTestLoopCommands } from "./commands/test-loop.js";
 import { applyHelpGroups } from "./lib/help-groups.js";
 
 const program = new Command();
@@ -57,6 +58,7 @@ registerBundleCommands(program, ctx);
 registerProjectCommands(program, ctx);
 registerStorageCommands(program, ctx);
 registerRunsCommands(program, ctx);
+registerTestLoopCommands(program, ctx);
 registerApprovalsCommands(program, ctx);
 registerLearningCommands(program, ctx);
 registerLocalLlmCommands(program, ctx);
