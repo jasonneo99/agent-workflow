@@ -128,6 +128,7 @@ import { buildQueueStatusReport, parseQueueStatusProject } from "../lib/queue-st
 import { renderQueueStatusHtml } from "../dashboard/queue-status.js";
 import { renderStuckItemsHtml } from "../dashboard/stuck-items.js";
 import { listStuckItems, STUCK_ITEM_HOURS } from "../../../../packages/storage/src/stuck-items.js";
+import { buildTriageProposal } from "../../../../packages/storage/src/stuck-triage.js";
 import { type RunEta, estimateRunEta, withWorkerAvailability } from "../dashboard/run-eta.js";
 import { publicHttpError, serializeInlineScriptJson } from "../dashboard/security.js";
 import { renderStudioHtml } from "../dashboard/studio.js";
@@ -2459,9 +2460,10 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       const hours = Number.isFinite(requested) && requested >= 1 ? Math.min(24 * 365, Math.floor(requested)) : STUCK_ITEM_HOURS;
       try {
         // Read-only: the sweeper lists and labels; it never cancels or requeues.
-        const items = await listStuckItems({ olderThanHours: hours });
-        if (requestUrl.pathname === "/stuck-items") { response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); response.end(renderStuckItemsHtml(items, hours)); return; }
-        response.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify({ olderThanHours: hours, items }));
+        const items = await listStuckItems({ olderThanHours: hours, limit: 500 });
+        const triage = buildTriageProposal(items, { olderThanHours: hours });
+        if (requestUrl.pathname === "/stuck-items") { response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); response.end(renderStuckItemsHtml(items, hours, triage)); return; }
+        response.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify({ olderThanHours: hours, items, triage }));
       } catch { response.writeHead(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify({ error: "Stuck items are unavailable. No queue state was changed." })); }
       return;
     }

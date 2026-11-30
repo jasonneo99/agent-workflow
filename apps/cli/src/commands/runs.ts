@@ -14,6 +14,7 @@ import { type EvaluationObservation, type EvaluationScoringProfile, buildEvaluat
 import { formatObservabilityReport } from "../../../../packages/observability/src/index.js";
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
+import { buildTriageProposal, applyTriageGroup, OBSOLETE_AFTER_DAYS } from "../../../../packages/storage/src/stuck-triage.js";
 import { acquireWorkIntent, dismissFailedWorkflowRun, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
 import { authorizeCoordinatorHistoryAction, COORDINATOR_HISTORY_ARCHIVE_CONFIRMATION, COORDINATOR_HISTORY_RESTORE_CONFIRMATION, prepareCoordinatorHistoryAction } from "../../../../packages/storage/src/coordinator-history-archive.js";
 import { buildWorkflowGraphReport, formatWorkflowGraphReport } from "../../../../packages/workflow-inspector/src/index.js";
@@ -957,6 +958,40 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         const stuck = summarizeStuckItems(await listStuckItems({ olderThanHours: STUCK_ITEM_HOURS, limit: 500 }));
         if (stuck.total) console.log(`\nStuck items (blocked or failed > ${STUCK_ITEM_HOURS}h): ${stuck.total} — host ${stuck.host}, project ${stuck.project}, item ${stuck.item}. Labels and next steps: /stuck-items on the dashboard.`);
       } catch { /* The run list stays usable when the sweep is unavailable. */ }
+    });
+
+  program
+    .command("stuck-triage")
+    .description("Group the stuck backlog by cause and propose one action per group; applies nothing without --apply and --confirm")
+    .option("--hours <number>", "stuck threshold in hours", String(STUCK_ITEM_HOURS))
+    .option("--obsolete-days <number>", "item-level blocks older than this are proposed for dismissal", String(OBSOLETE_AFTER_DAYS))
+    .option("--apply <group-id>", "apply exactly one previewed group")
+    .option("--confirm <digest>", "the group's confirmation digest from the preview")
+    .option("--actor <name>", "who confirmed the group", "cli-operator")
+    .option("--json", "print JSON")
+    .action(async (options: { hours: string; obsoleteDays: string; apply?: string; confirm?: string; actor: string; json?: boolean }) => {
+      const hours = Math.max(1, Number.parseInt(options.hours, 10) || STUCK_ITEM_HOURS);
+      const obsoleteAfterDays = Math.max(1, Number.parseInt(options.obsoleteDays, 10) || OBSOLETE_AFTER_DAYS);
+      const proposal = buildTriageProposal(await listStuckItems({ olderThanHours: hours, limit: 500 }), { olderThanHours: hours, obsoleteAfterDays });
+      if (options.apply) {
+        if (!options.confirm) throw new Error("--apply needs --confirm <digest> from the preview.");
+        const result = await applyTriageGroup(proposal, { groupId: options.apply, confirm: options.confirm, actor: options.actor }, {
+          requeue: async (runId, reason) => { const done = await resumeWorkflowRunFromCheckpoint({ runId, actor: options.actor, reason, includeFailed: true }); return done.requeuedTasks > 0 || Boolean(done.replacementRunId); },
+          dismiss: (runId, reason) => dismissFailedWorkflowRun({ runId, actor: options.actor, reason })
+        });
+        console.log(options.json ? JSON.stringify(result, null, 2) : `Group ${result.groupId} (${result.action}): applied ${result.applied.length}, skipped ${result.skipped.length}.${result.skipped.map(item => `\n- ${item.runId}: ${item.reason}`).join("")}`);
+        return;
+      }
+      if (options.json) { console.log(JSON.stringify(proposal, null, 2)); return; }
+      console.log(`Dry run: ${proposal.total} stuck item(s) older than ${hours}h in ${proposal.groups.length} group(s). Nothing was changed.`);
+      for (const group of proposal.groups) {
+        console.log(`\n[${group.groupId}] ${group.action} · ${group.level} · ${group.count} item(s) · ${group.newestHours}-${group.oldestHours}h · ${group.projects.join(", ")}`);
+        console.log(`  Cause: ${group.cause}`);
+        console.log(`  Why: ${group.rationale}`);
+        console.log(`  Fix: ${group.fix}`);
+        if (group.action !== "needs-you") console.log(`  Apply: npm run agentflow -- stuck-triage --apply ${group.groupId} --confirm ${group.confirmDigest}`);
+        console.log(`  Runs: ${group.runIds.join(" ")}`);
+      }
     });
 
   program

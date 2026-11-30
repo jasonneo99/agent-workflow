@@ -934,6 +934,28 @@ The dashboard's `/stuck-items` page (linked from `/queue-status`) and
 suggested next step. The sweep is read-only: it never cancels, requeues or
 edits a run.
 
+To clear the backlog in bulk, preview a triage proposal:
+
+```bash
+npm run agentflow -- stuck-triage
+```
+
+It groups stuck items by level and a normalized cause and proposes one action
+per group: `requeue-after-fix` (host or project problems: fix the named cause
+first), `dismiss-obsolete` (item-level blocks that name superseded or stale
+source, or that are older than `--obsolete-days`, default 14) or `needs-you`
+(per-item decisions; never applied in bulk). The preview changes nothing and is
+also shown on `/stuck-items`. Apply one group at a time with the digest the
+preview printed:
+
+```bash
+npm run agentflow -- stuck-triage --apply <group-id> --confirm <digest>
+```
+
+A group that changed since the preview gets a new digest, so an old
+confirmation is refused. Requeue uses checkpoint resume and dismissal uses the
+existing dismissal receipt, so every applied item keeps its history.
+
 Summarize a run into a decision-ready report:
 
 ```bash
