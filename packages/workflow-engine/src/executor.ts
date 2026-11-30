@@ -54,6 +54,7 @@ import { executeBoundExecutorStage } from "./bound-executor.js";
 export { executorApprovalTarget, runExecutorApprovalGate } from "./bound-executor.js";
 import {
   blockWorkflowTask,
+  blockOrDeferWorkflowTask,
   releaseWorkIntent,
   checkpointWorkflowTaskContinuation,
   holdWorkflowTaskForApprovals,
@@ -250,7 +251,9 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           // The artifact keeps the exact original reason that reconciliation matches.
           const gaps=projectAdmissionGaps(project,projectResolution.localRootUri);
           const summary=gaps.length?`${reason}\n${formatAdmissionGaps(gaps,project.project.name)}`:reason;
-          await blockWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary,reason:summary,artifact:{phase:'runtime-preparation',outcome:'blocked',blockedReason:reason,executionPipeline:task.executionPipeline,...(gaps.length?{admissionGaps:gaps}:{})}});
+          const held=await blockOrDeferWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary,reason:summary,artifact:{phase:'runtime-preparation',outcome:'blocked',blockedReason:reason,executionPipeline:task.executionPipeline,...(gaps.length?{admissionGaps:gaps}:{})}});
+          if(held.deferred){stageTelemetry.end('blocked',`Hold (${held.kind}); automatic retry ${held.attempt} in ${held.delaySeconds}s.`);continue;}
+          if('lost' in held){stageTelemetry.end('blocked','Task claim was lost while scheduling a retry.');continue;}
           stageTelemetry.end('blocked',reason);result.failed+=1;continue;
         }
       }

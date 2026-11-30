@@ -125,7 +125,7 @@ test('actual worker admits required inputs and readiness before any provider cal
   claimNextWorkflowTask:async()=>task,startWorkflowTask:async()=>{},assertWorkflowTaskLease:async()=>{},renewWorkflowTaskLease:async()=>true,
   acquireWorkIntent:async(input:any)=>({...input,fencingToken:'1'}),renewWorkIntent:async()=>true,releaseWorkIntent:async()=>{released++;},withClient:async(fn:any)=>fn({query}),
   getArtifactByUri:async()=>null,recordRunAction:async(input:any)=>{records.push(input);return 'db://synthetic/admission/'+records.length;},
-  blockWorkflowTask:async(input:any)=>{blocked=input;},failWorkflowTask:async(input:any)=>{failed=input;},completeWorkflowTask:async()=>{throw Error('No acceptance was executed');}
+  blockWorkflowTask:async(input:any)=>{blocked=input;},blockOrDeferWorkflowTask:async(input:any)=>{blocked=input;return {deferred:false,kind:null};},failWorkflowTask:async(input:any)=>{failed=input;},completeWorkflowTask:async()=>{throw Error('No acceptance was executed');}
  },true);
  await replace('packages/run-environments/src/workspace.js',{prepareRunWorkspace:async({plans}:any)=>({root,canonicalRoot:root,sourceFiles:plans.flatMap((plan:any)=>plan.sourceFiles),profiles:plans.map((plan:any)=>plan.profile),baselineCommit:'a'.repeat(40),contextRoot:root})});
  const original=await import('./run-preparation.js');

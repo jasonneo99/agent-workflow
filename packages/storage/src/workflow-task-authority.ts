@@ -195,6 +195,54 @@ export async function deferWorkflowTaskForHost(input: {
   });
 }
 
+/** Requeue a still-owned claim after a hold that clears on its own (see
+ * task-retry.ts). Counts earlier retries of the same kind for this task from
+ * its `stage_retry_scheduled` receipts; returns `{ attempts }` without
+ * changing anything once `limit` is reached, or null when the claim is lost.
+ * A work-intent hold waits until just after the holder's intent expires. */
+export async function deferWorkflowTaskForHold(input: {
+  taskId: string; runId: string; workerId: string; fencingToken: string;
+  kind: string; subject: string; reason: string; limit: number; intentOwner?: string;
+}): Promise<{ deferred: true; attempt: number; delaySeconds: number } | { deferred: false; attempts: number } | null> {
+  return withClient(async client => {
+    await client.query("begin");
+    try {
+      const claim = await lockWorkflowTaskClaim(client, input, ['leased', 'running']);
+      if (!claim) { await client.query("rollback"); return null; }
+      const prior = Number((await client.query<{ n: number }>(
+        `select count(*)::int n from action_receipts where run_id=$1::uuid and action_type='stage_retry_scheduled' and target=$2 and metadata->>'kind'=$3`,
+        [input.runId, input.taskId, input.kind])).rows[0]!.n);
+      if (prior >= input.limit) { await client.query("rollback"); return { deferred: false, attempts: prior }; }
+      let delaySeconds = [30, 60, 120][prior] ?? 120;
+      if (input.intentOwner) {
+        const holder = (await client.query<{ seconds: string | null }>(
+          `select ceil(extract(epoch from (max(expires_at) - clock_timestamp())))::text seconds from work_intents
+            where owner=$1 and expires_at>clock_timestamp()`, [input.intentOwner])).rows[0];
+        const remaining = Number(holder?.seconds ?? 0);
+        delaySeconds = Math.max(10, Math.min(3600, (Number.isFinite(remaining) ? remaining : 0) + 5));
+      }
+      await client.query(
+        `update workflow_tasks set status='queued',started_at=null,finished_at=null,worker_id=null,lease_expires_at=null,
+           available_at=now()+($3::int * interval '1 second')
+         where id=$1::uuid and run_id=$2::uuid`, [input.taskId, input.runId, delaySeconds]);
+      await client.query(
+        `update workflow_runs set lease_owner=null,lease_expires_at=null
+         where id=$1::uuid and lease_owner=$2 and lease_epoch=$3::bigint
+           and not exists(select 1 from workflow_tasks sibling where sibling.run_id=$1::uuid and sibling.status in ('leased','running'))`,
+        [input.runId, input.workerId, claim.runLeaseEpoch]);
+      await appendActionReceipt(client, { runId: input.runId, agentId: claim.agentId, actionType: "stage_retry_scheduled", target: input.taskId,
+        summary: `Automatic retry ${prior + 1} of ${input.limit} in ${delaySeconds}s: ${input.kind === "work-intent" ? `work intent held by ${input.subject}; retrying after it expires` : "a lock was busy"}.`,
+        metadata: JSON.stringify({ kind: input.kind, subject: input.subject, attempt: prior + 1, limit: input.limit, delaySeconds,
+          reason: input.reason.replace(/\s+/gu, " ").slice(0, 1000), workerId: input.workerId, fencingToken: input.fencingToken }) });
+      await client.query("commit");
+      return { deferred: true, attempt: prior + 1, delaySeconds };
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    }
+  });
+}
+
 /** Relinquish one still-owned claim; a stale worker cannot release its successor. */
 export async function requeueClaimedWorkflowTask(input: {
   taskId: string; runId: string; workerId: string; fencingToken: string;

@@ -956,6 +956,15 @@ A group that changed since the preview gets a new digest, so an old
 confirmation is refused. Requeue uses checkpoint resume and dismissal uses the
 existing dismissal receipt, so every applied item keeps its history.
 
+Some holds clear on their own. When preparing a stage meets another owner's
+work intent, the stage is requeued to run just after that intent expires; a
+busy database or Git lock is retried after 30, 60 and 120 seconds. Each try
+writes a `stage_retry_scheduled` receipt, and after three tries the stage
+blocks with the action to take. A source file that changed after the run was
+prepared is not retried, because the run's workspace stays pinned to the
+earlier source: the block message says to replay the item, which prepares
+from the current source.
+
 Summarize a run into a decision-ready report:
 
 ```bash

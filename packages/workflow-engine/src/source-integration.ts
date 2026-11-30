@@ -8,7 +8,7 @@ import {evaluateActionApprovalRule,evaluateActionRiskAutoApproval} from '../../p
 import {runProcess,type EnvironmentPlan} from '../../run-environments/src/index.js';
 import {verifyRepairCheckpoint,assertRepairCommitEnabled,type RepairCheckpoint} from '../../run-environments/src/repair-checkpoint.js';
 import type {RunWorkspace} from '../../run-environments/src/workspace.js';
-import {blockWorkflowTask,completeWorkflowTask,recordRunAction,requestActionApproval,withProjectExecutionLock,type ClaimedWorkflowTask} from '../../storage/src/postgres.js';
+import {blockOrDeferWorkflowTask,completeWorkflowTask,recordRunAction,requestActionApproval,withProjectExecutionLock,type ClaimedWorkflowTask} from '../../storage/src/postgres.js';
 import type {PreparedTaskExecution} from './run-preparation.js';
 
 const sha=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
@@ -93,7 +93,7 @@ export async function integratePreparedSource(task:ClaimedWorkflowTask,preparati
  const workspace=preparation.workspace!;
  const candidate=[...(task.priorStageArtifacts??[])].reverse().find(stage=>stage.artifact.repairCheckpoint)?.artifact.repairCheckpoint as RepairCheckpoint|undefined;
  const verification=[...(task.priorStageArtifacts??[])].reverse().find(stage=>stage.artifact.repairVerification)?.artifact.repairVerification as {validationReceipt?:string}|undefined;
- const block=async(reason:string,extra:Record<string,unknown>={})=>{await blockWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary:reason,reason,artifact:{phase:'source-integration',outcome:'blocked',blockedReason:reason,...extra}});return 'blocked' as const;};
+ const block=async(reason:string,extra:Record<string,unknown>={})=>{await blockOrDeferWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,summary:reason,reason,artifact:{phase:'source-integration',outcome:'blocked',blockedReason:reason,...extra}},{defer:false});return 'blocked' as const;};
  try{
   if(!candidate||!verification?.validationReceipt)throw Error('Trusted integration requires the independent source checkpoint result');
   const plan=await planSourceIntegration(workspace,candidate,verification.validationReceipt),pending:string[]=[];
