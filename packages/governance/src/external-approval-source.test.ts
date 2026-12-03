@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { externalApprovalFingerprint } from "./external-approval-record.js";
-import { lookupExternalApproval } from "./external-approval-source.js";
+import { lookupExternalApproval, lookupExternalCommandApproval } from "./external-approval-source.js";
 
 test("trust is scoped to a project and only exact private signed proofs satisfy lookup", async () => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "external-approval-"));
@@ -36,6 +36,23 @@ test("trust is scoped to a project and only exact private signed proofs satisfy 
     await fs.writeFile(proofPath, JSON.stringify({
       payload: payload.toString("base64url"), signature: sign(null, payload, privateKey).toString("base64url"),
     }), { mode: 0o600 });
+    const commandLine = "git push https://github.example.test/example/widgets " + action.revision + ":refs/heads/main";
+    const command = {
+      operatorDirectory: directory, canonicalProjectRoot: projectRoot,
+      commandLine, runId: action.runId, actionId: action.actionId, now: 1000,
+      observeRevision: async () => action.revision,
+    };
+    await fs.writeFile(path.join(directory, `commands-${projectHash}.json`), JSON.stringify({
+      recipes: [{ commandLine, ...action, minimumRisk: "low" }],
+    }), { mode: 0o600 });
+    assert.equal((await lookupExternalCommandApproval(command)).status, "verified");
+    assert.equal((await lookupExternalCommandApproval({
+      ...command, observeRevision: async () => "b".repeat(40),
+    })).status, "fallback");
+    assert.deepEqual(await lookupExternalCommandApproval({ ...command, commandLine: commandLine + " --force" }),
+      { status: "fallback", reason: "unconfigured" });
+    assert.equal((await lookupExternalCommandApproval({ ...command, actionId: "different-action" })).status, "fallback");
+
     const verified = await lookupExternalApproval(lookup);
     assert.equal(verified.status, "verified");
     if (verified.status === "verified") assert.equal(verified.receipt.approvalId, "fixture-approval");

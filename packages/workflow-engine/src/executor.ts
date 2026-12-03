@@ -1,3 +1,5 @@
+import { runProcess } from "../../run-environments/src/index.js";
+import { lookupExternalCommandApproval } from "../../governance/src/external-approval-source.js";
 import { createStageFileReader, executeStageFileWrites } from "./stage-file-actions.js";
 import {createProviderCallGuard} from './provider-call-guard.js';
 import { missingAuthorTestCommands } from './missing-author-tests.js';
@@ -889,6 +891,19 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           }
 
           let commandApprovalRule: ActionApprovalRuleMatch | null = null;
+          let externalApproval: Awaited<ReturnType<typeof lookupExternalCommandApproval>> | undefined;
+          const lookupSignedApproval = () => lookupExternalCommandApproval({
+            operatorDirectory: process.env.AGENTFLOW_EXTERNAL_APPROVAL_DIR,
+            canonicalProjectRoot: task.projectRootUri, commandLine,
+            runId: task.runId, actionId: commandIdempotencyKey,
+            observeRevision: async () => {
+              const observed = await runProcess(["git", "rev-parse", "--verify", "HEAD"], {
+                cwd: localProjectRootUri, timeoutMs: 5000, maxOutputChars: 256
+              });
+              return observed.exitCode === 0 && !observed.timedOut && !observed.outputTruncated
+                ? observed.stdout.trim() : null;
+            }
+          });
           try {
               assertCommandAllowed(commandLine, project);
             } catch (error) {
@@ -957,6 +972,9 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               continue;
           }
           if (project.policies.require_approval_for_external_actions) {
+            if (project.policies.accept_signed_external_approvals) {
+              externalApproval = await lookupSignedApproval();
+            }
             commandApprovalRule = evaluateActionApprovalRule({
               project,
               actionType: "local_command",
@@ -966,7 +984,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               actionType: "local_command",
               target: commandLine
             });
-            if (!commandApprovalRule) {
+            if (externalApproval?.status !== "verified" && (!commandApprovalRule || externalApproval?.matchedRecipe === true)) {
               const approval = await requestActionApproval({
                 runId: task.runId,
                 taskId: task.taskId,
@@ -978,11 +996,13 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
                 policyDecision: {
                   approvalRequired: true,
                   allowedByPolicy: true,
-                  policyProfile: project.execution.policy_profile
+                  policyProfile: project.execution.policy_profile,
+                  ...(externalApproval ? { externalApproval } : {})
                 },
                 payload: {
                   commandLine: normalizeActionText(commandLine),
-                  payloadHash: hashText(normalizeActionText(commandLine))
+                  payloadHash: hashText(normalizeActionText(commandLine)),
+                  ...(externalApproval ? { externalApprovalActionId: commandIdempotencyKey } : {})
                 },
                 idempotencyKey: commandIdempotencyKey
               });
@@ -1029,6 +1049,14 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             if (sourcePaths && await sourceSubjectHash(localProjectRootUri, sourcePaths) !== sourceBefore) throw new Error("Acceptance source changed before command execution.");
             const serializationResource = commandSerializationResource(commandLine, localProjectRootUri);
             const executeCommand = async () => {
+              if (externalApproval?.status === "verified") {
+                const current = await lookupSignedApproval();
+                if (current.status !== "verified"
+                    || current.receipt.fingerprint !== externalApproval.receipt.fingerprint
+                    || current.receipt.approvalId !== externalApproval.receipt.approvalId) {
+                  throw new Error("Signed external approval changed before command execution.");
+                }
+              }
               // Fix 3 pre-flight: `npm run` without a package.json in the
               // resolved cwd fails with npm's ENOENT. Fail fast with a clear
               // diagnostic naming the cwd and the missing file instead.
@@ -1140,6 +1168,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             artifactContent: {
               ...commandResult,
               governedWriteSubject: writeSubject ?? null,
+              ...(externalApproval?.status === "verified" ? { externalApproval: externalApproval.receipt } : {}),
               ...(sourcePaths ? { sourcePaths, sourceBefore, sourceAfter,
                 subjectHash: sourceBefore === sourceAfter ? sourceAfter : null } : {}),
               approvalRule: commandApprovalRule ?? undefined,

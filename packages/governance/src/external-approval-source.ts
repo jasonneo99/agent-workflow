@@ -78,3 +78,55 @@ export async function lookupExternalApproval(input: {
     return { status: "fallback", reason: object(error) && error.code === "ENOENT" ? "unavailable" : "invalid" };
   }
 }
+
+/** A command recipe is configured by the worker operator, never by an agent.
+ * The matching command is still subject to the ordinary execution policy.
+ */
+export async function lookupExternalCommandApproval(input: {
+  operatorDirectory?: string;
+  canonicalProjectRoot: string;
+  commandLine: string;
+  runId: string;
+  actionId: string;
+  observeRevision: () => Promise<string | null>;
+  now?: number;
+}): Promise<ExternalApprovalLookup & { matchedRecipe?: true }> {
+  if (!input.operatorDirectory) return { status: "fallback", reason: "unconfigured" };
+  try {
+    const directory = path.resolve(input.operatorDirectory);
+    const metadata = await lstat(directory);
+    if (!metadata.isDirectory() || await realpath(directory) !== directory
+      || metadata.uid !== process.getuid?.() || (metadata.mode & 0o077) !== 0) {
+      return { status: "fallback", reason: "invalid" };
+    }
+    const projectHash = createHash("sha256").update(input.canonicalProjectRoot).digest("hex");
+    const policy = await readPrivateJson(path.join(directory, `commands-${projectHash}.json`));
+    if (!object(policy) || !Array.isArray(policy.recipes) || policy.recipes.length > 50) {
+      return { status: "fallback", reason: "invalid" };
+    }
+    const matches = policy.recipes.filter(recipe => object(recipe) && recipe.commandLine === input.commandLine);
+    if (matches.length !== 1) return { status: "fallback", reason: matches.length ? "invalid" : "unconfigured" };
+    const recipe: unknown = matches[0];
+    if (!object(recipe) || typeof recipe.repository !== "string" || typeof recipe.revision !== "string"
+      || typeof recipe.target !== "string" || typeof recipe.operation !== "string"
+      || (recipe.minimumRisk !== "low" && recipe.minimumRisk !== "medium" && recipe.minimumRisk !== "high")) {
+      return { status: "fallback", reason: "invalid" };
+    }
+    if (await input.observeRevision() !== recipe.revision) {
+      return { status: "fallback", reason: "invalid", matchedRecipe: true };
+    }
+    const result = await lookupExternalApproval({
+      operatorDirectory: directory,
+      canonicalProjectRoot: input.canonicalProjectRoot,
+      action: {
+        repository: recipe.repository, revision: recipe.revision,
+        target: recipe.target, operation: recipe.operation, runId: input.runId, actionId: input.actionId,
+      },
+      minimumRisk: recipe.minimumRisk,
+      now: input.now,
+    });
+    return { ...result, matchedRecipe: true };
+  } catch (error) {
+    return { status: "fallback", reason: object(error) && error.code === "ENOENT" ? "unavailable" : "invalid" };
+  }
+}

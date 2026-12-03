@@ -300,6 +300,7 @@ export const projectConfigSchema = z.object({
   policies: z.object({
     allow_wide_open: z.boolean().default(false),
     require_approval_for_external_actions: z.boolean().default(true),
+    accept_signed_external_approvals: z.boolean().optional(),
     require_receipts: z.boolean().default(true)
   }).default({
     allow_wide_open: false,
