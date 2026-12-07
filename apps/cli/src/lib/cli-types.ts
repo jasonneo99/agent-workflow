@@ -2818,7 +2818,7 @@ export type ServerRequestAuditEvent = {
   remoteHash: string | null;
   originHash: string | null;
   userAgentHash: string | null;
-  checks: Array<{ label: string; status: string }>;
+  checks: Array<{ label: string; status: string; detail?: string }>;
 };
 
 export type ServerRequestAuditReport = {

@@ -2442,6 +2442,36 @@ export async function safeAppendServerRequestAuditEvent(ctx: CliContext, event: 
   }
 }
 
+/**
+ * An exception thrown while a server request was being processed, tagged with
+ * the stage it was in. Before this (2026-12-07) every orchestration failure
+ * was logged only as "request_error", so a project-specific failure could not
+ * be told apart from a malformed body.
+ */
+export class ServerRequestStageError extends Error {
+  readonly stage: string;
+  constructor(stage: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "ServerRequestStageError";
+    this.stage = stage;
+  }
+}
+
+/** A bounded error excerpt without credentials; host paths only when asked. */
+export function redactServerErrorDetail(value: string, options: { keepPaths?: boolean; maxLength?: number } = {}): string {
+  let text = String(value)
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
+    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization|cookie|session)(["']?\s*[:=]\s*["']?)[^\s"',;]+/giu, "$1$2[redacted]")
+    .replace(/\b(?:postgres(?:ql)?|redis|mysql|mongodb|https?):\/\/[^\s'"`]*@[^\s'"`]*/giu, "[url]")
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abprs])[-_][A-Za-z0-9_-]{6,}/gu, "[redacted]")
+    .replace(/(?<![\w/.-])[A-Za-z0-9+_-]{40,}={0,2}/gu, "[redacted]");
+  if (!options.keepPaths) {
+    text = text.replace(/(?:[A-Za-z]:\\|~\/|\/(?:Users|home|private|var|tmp|opt|etc|root|Volumes|mnt|srv)\/)[^\s'"`)]*/gu, "[path]");
+  }
+  return text.replace(/\s+/gu, " ").trim().slice(0, options.maxLength ?? 240);
+}
+
 export function serverAuditErrorCode(message: string): string {
   const normalized = message.toLowerCase();
   if (normalized.includes("exceeds")) return "body_too_large";

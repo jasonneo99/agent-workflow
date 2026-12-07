@@ -4,7 +4,7 @@ import { escapeHtml, dashboardNav, renderDashboardFlash, renderDashboardActionHi
 import type { ArtifactLifecycleAction, DashboardProjectSummary, ObjectArtifactProofReport, OfflineFallbackReport, RuntimeMonitorReport, ServerApprovalActionPlanReport, ServerApprovalActionTestAdapterReport, ServerAuthHardeningReport, ServerMutationControlReport, ServerReadinessReport, ServerRequestAuditEvent, ServerRequestAuditReport, StorageMergeEvidenceListing } from "../../../lib/cli-types.js";
 import { classifyApprovalAutopilotRisk } from "../../../lib/builders-approvals.js";
 import { formatDashboardDateTimeText } from "../../../lib/builders-runs.js";
-import { firstHeader, hashAuditValue, rejectProjectIdReason, requestContentLength, serverAuditErrorCode, validateServerMutationAuth } from "../../../lib/builders-server.js";
+import { firstHeader, hashAuditValue, rejectProjectIdReason, requestContentLength, serverAuditErrorCode, validateServerMutationAuth, redactServerErrorDetail, ServerRequestStageError } from "../../../lib/builders-server.js";
 import { formatBytes, formatInlineCounts, isOpenApproval, loadLocalProjectConfig, shellQuote, stableHash, stringValue, truncateText } from "../../../lib/builders-shared.js";
 import { type ProjectConfig } from "../../../../../../packages/agent-registry/src/schemas.js";
 import { type HighRiskApprovalInbox, buildHighRiskApprovalInbox, redactApprovalCardText } from "../../../../../../packages/governance/src/high-risk-approval-inbox.js";
@@ -61,6 +61,7 @@ export function backupRestoreNotes(input: {
 export function buildServerRequestBodyErrorAuditEvent(request: http.IncomingMessage, error: unknown, requestPath = "/api/server-queue"): ServerRequestAuditEvent {
   const generatedAt = new Date().toISOString();
   const errorMessage = error instanceof Error ? error.message : String(error);
+  const stage = error instanceof ServerRequestStageError ? error.stage : null;
   return {
     kind: "agentflow_server_request_audit_event",
     version: 1,
@@ -98,7 +99,9 @@ export function buildServerRequestBodyErrorAuditEvent(request: http.IncomingMess
     remoteHash: hashAuditValue(request.socket.remoteAddress),
     originHash: hashAuditValue(firstHeader(request.headers.origin)),
     userAgentHash: hashAuditValue(firstHeader(request.headers["user-agent"])),
-    checks: [{ label: "Request body", status: "fail" }]
+    checks: [stage
+      ? { label: `Request stage: ${stage}`, status: "fail", detail: redactServerErrorDetail(errorMessage, { keepPaths: true }) }
+      : { label: "Request body", status: "fail" }]
   };
 }
 

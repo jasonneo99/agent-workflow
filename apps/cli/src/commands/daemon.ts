@@ -40,7 +40,7 @@ import { appendLearningActionRejectionReceipts, buildAgentImprovementEvalPlan, b
 import { buildDashboardLocalLlmRoutingDecisionTimeline, buildLocalHoldoutResultSummary, buildLocalHoldoutRoutingPromotion, buildLocalLlmBenchmarkReceiptReport, buildLocalLlmRoutingDecisionSnapshotReport, buildLocalLlmRoutingNoteApplicationPlan, buildLocalLlmRoutingNotePlan, emptyLocalHoldoutResultSummary, exportWorkflowRun, formatLocalHoldoutResultSummary, formatLocalHoldoutRoutingPromotion, formatLocalLlmBenchmarkReceiptReport, formatLocalLlmCacheTrendReport, formatLocalLlmCostLedgerReport, formatLocalLlmDownloadRecommendationReport, formatLocalLlmInstallationPlanReport, formatLocalLlmInventoryReport, formatLocalLlmPrunePlanReport, formatLocalLlmRouteSmokeResult, formatLocalLlmRoutingDecisionSnapshotReport, formatLocalLlmRoutingNoteApplicationPlan, formatLocalLlmRoutingNotePlan, formatLocalLlmRoutingRecommendationReport, formatLocalLlmSetupGuideReport, formatRouteDecisionFeedbackResult, loadDashboardLocalLlmRoutingNoteApplicationStatus, loadLocalHoldoutModelPlan, loadLocalLlmBenchmarkReceiptReport, loadLocalLlmCacheTrendReport, loadLocalLlmCostLedgerReport, loadLocalLlmInstallationPlanReport, loadLocalLlmInventoryReport, loadLocalLlmRoutingDecisionSnapshotReport, readLocalHoldoutResultSummary, readLocalLlmRoutingNotePlan, recordRouteDecisionFeedback, runLocalLlmRouteSmoke, watchWorkflowRun, writeLocalHoldoutResultSummary, writeLocalHoldoutRoutingPromotion, writeLocalLlmBenchmarkReceiptReport, writeLocalLlmDownloadRecommendationReport, writeLocalLlmInstallationPlanReport, writeLocalLlmInventoryReport, writeLocalLlmPrunePlanReport, writeLocalLlmRoutingNotePlan, writeLocalLlmSetupGuideReport } from "../lib/builders-local-llm.js";
 import { adoptDiscoveredProjects, buildDashboardProjectAliasMergePlan, discoverLocalProjects, formatDiscoveryAdoptionResult, isPathInside, loadDashboardProjectIdentityGroups, parseSpotlightMode, splitCommaList } from "../lib/builders-project.js";
 import { assessRunStaleInputs, createAgentTaskWorkflow, formatDashboardDateTimeText, formatIndexResult, formatRunEta, formatRunSummary, formatStaleInputWarnings, loadObservabilityReport, resolveWorkflowPreset, runDashboardAgentTask, runDashboardWorkflow, runWorkflowPreset } from "../lib/builders-runs.js";
-import { buildServerApprovalActionPlanReport, buildServerApprovalActionTestAdapterReport, buildServerMutationControlReport, checkServerQueueRateLimit, firstHeader, loadRegisteredProjectConfig, loadServerApprovalActionReport, loadServerApprovalPreview, loadServerProjectRegistryReport, loadServerReadinessReport, loadServerRequestAuditLog, loadServerRequestPreview, loadServerRoutePreview, processServerQueueRequest, processSynchronousConversation, resolveServerProjectReference, safeAppendServerRequestAuditEvent, serverAuditErrorCode, serverRequestLimits, validateServerMutationAuth } from "../lib/builders-server.js";
+import { buildServerApprovalActionPlanReport, buildServerApprovalActionTestAdapterReport, buildServerMutationControlReport, checkServerQueueRateLimit, firstHeader, loadRegisteredProjectConfig, loadServerApprovalActionReport, loadServerApprovalPreview, loadServerProjectRegistryReport, loadServerReadinessReport, loadServerRequestAuditLog, loadServerRequestPreview, loadServerRoutePreview, processServerQueueRequest, processSynchronousConversation, resolveServerProjectReference, safeAppendServerRequestAuditEvent, serverAuditErrorCode, serverRequestLimits, validateServerMutationAuth, redactServerErrorDetail, ServerRequestStageError } from "../lib/builders-server.js";
 import { approveAndExecuteAction, compactDashboardText, countStrings, ensureProjectSubdir, evaluateRoleGate, execFileText, executeApprovedAction, formatBytes, formatInlineCounts, indexProjectForRun, isExecutableApprovalAction, isOpenApproval, isRecord, lifecycleExecutionCapabilityEnabled, loadAgentsForProject, loadApprovalProjectConfig, loadCostQualityReport, loadLocalProjectConfig, normalizeActorRole, normalizeWorkerId, objectFromRecord, objectValue, pathExists, pathIsFile, queueWorkflow, resolveDashboardProjectPath, resolveLocalProjectRootUri, resumeBlockedRunAfterResolvedApprovals, shellQuote, sleep, stableHash, stringFromRecord, stringValue, truncateText, buildGraphHandoffPayload, safeDisplayUrl } from "../lib/builders-shared.js";
 import { buildObjectArtifactProofReport, formatOfflineFallbackQueue, formatOfflineFallbackSyncResult, loadOfflineFallbackReport, loadStorageMergeEvidenceListing, markOfflineFallbackQueueItemSynced, queueObjectMirrorApproval, recordOfflineFallbackQueueItem, writeStorageProjectConflictDecision } from "../lib/builders-storage.js";
 import { loadAutoRoutePreviews, loadGovernanceReport, loadRoleGovernanceReport, roleAuditSummaryFromPayload, safeFileSegment, updateEnvValue, writeRoleAuditSnapshot } from "../lib/builders-system.js";
@@ -3006,8 +3006,13 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
         response.end(JSON.stringify(report, null, 2));
       } catch (error) {
         await safeAppendServerRequestAuditEvent(ctx, buildServerRequestBodyErrorAuditEvent(request, error, "/api/server-orchestrations"));
+        // Name the failing stage and a redacted reason so the caller can tell a
+        // malformed body from a server-side failure (2026-12-07: every assistant-client
+        // goal came back as the same generic "invalid" for days).
+        const stage = error instanceof ServerRequestStageError ? error.stage : "request body";
+        const detail = redactServerErrorDetail(error instanceof Error ? error.message : String(error));
         response.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        response.end(JSON.stringify({ kind: "agentflow_server_orchestration_report", status: "blocked", error: publicHttpError("The orchestration request was invalid.") }, null, 2));
+        response.end(JSON.stringify({ kind: "agentflow_server_orchestration_report", status: "blocked", error: publicHttpError(stage === "request body" ? "The orchestration request was invalid." : `The orchestration request failed during ${stage}.`), stage, detail, checks: [{ label: `Request stage: ${stage}`, status: "fail", detail }] }, null, 2));
       }
       return;
     }
@@ -7581,6 +7586,15 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
   }
 
   async function processServerOrchestrationRequest(request: http.IncomingMessage, body: unknown, limits = serverRequestLimits()): Promise<ServerOrchestrationReport> {
+    const stage = { name: "project lookup" };
+    try {
+      return await runServerOrchestrationRequest(request, body, limits, stage);
+    } catch (error) {
+      throw new ServerRequestStageError(stage.name, error);
+    }
+  }
+
+  async function runServerOrchestrationRequest(request: http.IncomingMessage, body: unknown, limits: ReturnType<typeof serverRequestLimits>, stage: { name: string }): Promise<ServerOrchestrationReport> {
     const payload = objectValue(body);
     const requestedProjectId = stringValue(payload.projectId)?.trim() ?? "";
     const requestedProjectName = stringValue(payload.projectName)?.trim() ?? "";
@@ -7594,6 +7608,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     const summary = requestedProjectId
       ? summaries.find((item) => item.id === requestedProjectId)
       : nameMatches.length === 1 ? nameMatches[0] : undefined;
+    stage.name = "host project mapping";
     const localProjectRoot = summary ? await resolveLocalProjectRootUri(summary.rootUri) : null;
     // A remote or historical registration may map to a different checkout on
     // this host. Runs must bind to that exact local registration; persisting
@@ -7602,6 +7617,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     const executionSummary = localProjectRoot
       ? summaries.find((item) => path.resolve(item.rootUri) === path.resolve(localProjectRoot))
       : undefined;
+    stage.name = "role gate";
     const registeredProject = executionSummary ? await loadRegisteredProjectConfig(executionSummary).catch(() => null) : null;
     const roleGate = registeredProject
       ? evaluateRoleGate(registeredProject, actorRole, "can_request_approvals")
@@ -7630,6 +7646,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     let reused = false;
     const canQueue = Boolean(executionSummary && goal && idempotencyKey && auth.ok && roleAccepted && executeRequested && serverModeEnabled && orchestrationEnabled && rateLimit.ok);
     if (canQueue && executionSummary) {
+      stage.name = "existing run scan";
       const existing = (await listWorkflowRunsForProject({ projectRootUri: executionSummary.rootUri, limit: 500 }))
         .find((run) => stringValue(run.evaluationMetadata?.source) === "server-orchestration" && stringValue(run.evaluationMetadata?.operationId) === operationId);
       if (existing) {
@@ -7637,9 +7654,12 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
         workflowId = existing.workflowId;
         reused = true;
       } else {
+        stage.name = "project config";
         const project = await loadProjectConfig(localProjectRoot as string);
+        stage.name = "workflow construction";
         const dynamic = constructDynamicWorkflow({ goal, project, agents: await loadAgentsForProject(ctx, localProjectRoot as string), executionProfile: "adaptive" });
         workflowId = dynamic.id;
+        stage.name = "queue";
         const queued = await queueWorkflow(ctx, {
           workflowId: dynamic.id,
           workflowOverride: dynamic,
@@ -7651,6 +7671,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
         });
         if (queued.ok) {
           runId = queued.run.runId;
+          stage.name = "receipt";
           receiptUri = await recordRunAction({
             runId,
             agentId: "workflow-orchestrator",
