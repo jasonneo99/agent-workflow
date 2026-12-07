@@ -63,6 +63,8 @@ import {
   buildBoundedReactLoopReceiptContent,
   boundedProjectFileSearch,
   boundedProjectFileSearchResult,
+  MAX_SEARCH_INSPECTED_ENTRIES,
+  projectSearchTerms,
   commandFailureEligibleForVerifyRetry,
   commandFailureIsDiagnosticEvidence,
   commandFailurePrecedesGovernedWrites,
@@ -106,16 +108,41 @@ test("runtime artifact volume cannot starve source discovery and budget exhausti
   const root = mkdtempSync(join(tmpdir(), "agentflow-search-budget-"));
   try {
     mkdirSync(join(root, ".agent-workflow", "receipts"), { recursive: true });
-    for (let i = 0; i < 2501; i++) writeFileSync(join(root, ".agent-workflow", "receipts", `${i}.json`), "{}");
+    for (let i = 0; i <= MAX_SEARCH_INSPECTED_ENTRIES; i++) writeFileSync(join(root, ".agent-workflow", "receipts", `${i}.json`), "{}");
     mkdirSync(join(root, "packages", "storage", "src"), { recursive: true });
     writeFileSync(join(root, "packages", "storage", "src", "postgres.ts"), "export {};");
     const found = await boundedProjectFileSearchResult(root, "postgres");
     assert.deepEqual(found.matches, ["packages/storage/src/postgres.ts"]);
     assert.equal(found.truncated, true);
-    assert.equal(found.inspected, 2500);
+    assert.equal(found.inspected, MAX_SEARCH_INSPECTED_ENTRIES);
     const missing = await boundedProjectFileSearchResult(root, "absent");
     assert.deepEqual(missing.matches, []);
     assert.equal(missing.truncated, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prose search queries match paths and a mid-size repository is searched whole", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agentflow-search-prose-"));
+  try {
+    mkdirSync(join(root, "apps", "Desktop", "vendor"), { recursive: true });
+    for (let i = 0; i < 3000; i++) writeFileSync(join(root, "apps", "Desktop", "vendor", `asset-${i}.js`), "");
+    mkdirSync(join(root, "apps", "Native"), { recursive: true });
+    writeFileSync(join(root, "apps", "Native", "chat_development_controls.py"), "");
+    writeFileSync(join(root, "apps", "Native", "chat_render.py"), "");
+    mkdirSync(join(root, "tests"), { recursive: true });
+    writeFileSync(join(root, "tests", "test_chat_development_refresh_gate.py"), "");
+    assert.deepEqual(projectSearchTerms("apps/Native/**/chat*.py (maximum 20 paths)"), ["apps", "native", "chat", ".py"]);
+    const glob = await boundedProjectFileSearchResult(root, "apps/Native/**/chat*.py (maximum 20 paths)");
+    assert.deepEqual(glob.matches, ["apps/Native/chat_render.py", "apps/Native/chat_development_controls.py"]);
+    assert.equal(glob.truncated, false, "3000 vendor entries no longer exhaust the search budget");
+    const prose = await boundedProjectFileSearchResult(root, "tests filenames containing chat or development, maximum 40 matches");
+    assert.deepEqual(prose.matches, ["tests/test_chat_development_refresh_gate.py"]);
+    const closest = await boundedProjectFileSearchResult(root, "native chat development workshop");
+    assert.equal(closest.partial, true);
+    assert.equal(closest.matches[0], "apps/Native/chat_development_controls.py");
+    assert.deepEqual((await boundedProjectFileSearchResult(root, "absent")).matches, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

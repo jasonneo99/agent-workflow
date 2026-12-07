@@ -5,7 +5,7 @@ import {createProviderCallGuard} from './provider-call-guard.js';
 import { missingAuthorTestCommands } from './missing-author-tests.js';
 export { isInternalWorkflowReceiptWrite } from "./stage-file-actions.js";
 import { boundedProjectFileSearchResult } from "./project-file-search.js";
-export { boundedProjectFileSearch, boundedProjectFileSearchResult } from "./project-file-search.js";
+export { boundedProjectFileSearch, boundedProjectFileSearchResult, MAX_SEARCH_INSPECTED_ENTRIES, projectSearchTerms } from "./project-file-search.js";
 import path from "node:path";
 import os from "node:os";
 import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
@@ -574,7 +574,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       // again with the contents in context. Reads are informational: a denied
       // or missing file is reported back, never a stage blocker.
       const seenSearches = new Set<string>();
-      const maxReadRounds = Math.min(Math.max(stagePattern.maxIterations ?? 5, 1), 10);
+      const maxReadRounds = Math.min(Math.max(stagePattern.maxIterations ?? 8, 1), 12);
       const countRequestedActions = (out: typeof output): number =>
         (out.requestedCommands?.length ?? 0) + (out.requestedFileWrites?.length ?? 0) + (out.requestedFileReads?.length ?? 0) + (out.requestedFileSearches?.length ?? 0);
       let readRounds = 0;
@@ -602,6 +602,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           const inspected = fallback.inspected;
           const content = (matches.length ? matches.join("\n") : "No matches in the inspected project paths.")
             + `\nIndex: ${indexed === null ? "unavailable; filesystem fallback used" : "queried; content freshness unverified"}. Read exact files to verify current content; index scope may exclude files.`
+            + (fallback.partial && !(indexed ?? []).length ? "\nNo path contains every search term; these are the closest partial matches. Search with fewer, exact path words to narrow." : "")
             + (truncated ? "\nSearch budget exhausted: results are incomplete; absence is not established. Request a known exact path." : "");
           const artifactUri = await recordRunAction({
             runId: task.runId,
@@ -611,7 +612,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             target: query,
             summary: `Found ${matches.length} bounded project path match${matches.length === 1 ? "" : "es"} for \`${query}\`.`,
             artifactKind: "file_search",
-            artifactContent: { query, matches, indexHits: indexed, freshness: "unverified", bounded: true, truncated, inspected, maxMatches: 40, requestedByTaskId: task.taskId, requestedByStageId: task.stageId },
+            artifactContent: { query, matches, indexHits: indexed, freshness: "unverified", bounded: true, truncated, inspected, partial: Boolean(fallback.partial), maxMatches: 40, requestedByTaskId: task.taskId, requestedByStageId: task.stageId },
             idempotencyKey: actionIdempotencyKey({ taskId: task.taskId, stageId: task.stageId, agentId: task.agentId, actionType: "file_search", target: query, payload: query, normalizePayload: true })
           });
           stageFileReads.push({ path: `search:${query}`, content, truncated });

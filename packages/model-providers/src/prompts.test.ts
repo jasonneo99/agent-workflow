@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { projectConfigSchema } from "../../agent-registry/src/schemas.js";
-import { advisoryPolicyAnalysisIsFinding, buildStageExecutionOutput, buildStagePrompt, normalizeStageArtifact, reviewEvidenceGapIsFinding, selectCompiledBriefForPrompt } from "./prompts.js";
+import { PRIOR_STAGE_ARTIFACT_MAX_CHARS, advisoryPolicyAnalysisIsFinding, buildStageExecutionOutput, buildStagePrompt, normalizeStageArtifact, reviewEvidenceGapIsFinding, selectCompiledBriefForPrompt } from "./prompts.js";
 
 test("runtime-appended history does not collapse an unsectioned current packet to a tiny preamble", () => {
   const ids=['synthetic-child-one','synthetic-child-two','synthetic-child-three','synthetic-child-four'];
@@ -459,4 +459,15 @@ test("empty action placeholders cannot turn a blocked stage into completed work"
   assert.equal(result.outcome, "blocked");
   assert.equal(result.requestedCommands.length, 0);
   assert.equal(result.requestedFileWrites.length, 0);
+});
+
+test("an implement stage receives the architecture plan whole rather than a 1800-character fragment", () => {
+  const steps = Array.from({ length: 60 }, (_, index) => `Step ${index}: edit apps/Native/module_${index}.py and cover it in tests/test_module_${index}.py`);
+  const artifact = { plan: steps, finalStep: "FINAL-STEP-MARKER" };
+  assert.ok(JSON.stringify(artifact).length > 4000 && JSON.stringify(artifact).length < PRIOR_STAGE_ARTIFACT_MAX_CHARS);
+  const prompt = buildStagePrompt({ runId: "run", taskId: "task", workflowId: "dynamic-feature-delivery-x", workflowTask: "Implement", stageId: "implement", stageGoal: "Implement the plan", agentId: "implementation-agent", agentName: "Implementer", agentPrompt: "Implement", compiledBrief: "", projectConfig: projectConfigSchema.parse({ project: { name: "test", autonomy: 3 } }), priorReceipts: [], priorStageArtifacts: [{ stageId: "architecture", agentId: "technical-architect", summary: "Architecture defined", artifact }] });
+  assert.ok(prompt.includes("FINAL-STEP-MARKER"));
+  assert.ok(!prompt.includes("...[truncated"));
+  const oversized = buildStagePrompt({ runId: "run", taskId: "task", workflowId: "w", workflowTask: "t", stageId: "implement", stageGoal: "g", agentId: "a", agentName: "a", agentPrompt: "p", compiledBrief: "", projectConfig: projectConfigSchema.parse({ project: { name: "test", autonomy: 3 } }), priorReceipts: [], priorStageArtifacts: [{ stageId: "architecture", agentId: "technical-architect", summary: "s", artifact: { blob: "x".repeat(PRIOR_STAGE_ARTIFACT_MAX_CHARS * 2) } }] });
+  assert.match(oversized, /\.\.\.\[truncated \d+ chars\]/u, "artifacts stay bounded");
 });

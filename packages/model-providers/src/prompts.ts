@@ -30,6 +30,9 @@ export interface FileSummaryJsonArtifact {
   likelyUseWhen: string[];
 }
 
+/** Per prior-stage artifact; the plan an implement stage follows must arrive whole, and at most two are included. */
+export const PRIOR_STAGE_ARTIFACT_MAX_CHARS = 12000;
+
 export function buildStagePrompt(input: StageExecutionInput): string {
   const briefBudget = stageBriefBudget(input);
   const relevantArtifacts = selectPriorStageArtifacts(input);
@@ -87,7 +90,7 @@ export function buildStagePrompt(input: StageExecutionInput): string {
       ? relevantArtifacts.map((item) => [
         `### ${item.stageId} (${item.agentId})`,
         `Summary: ${item.summary}`,
-        truncate(JSON.stringify(item.artifact), 1800)
+        truncate(JSON.stringify(item.artifact), PRIOR_STAGE_ARTIFACT_MAX_CHARS)
       ].join("\n")).join("\n\n")
       : "None yet.",
     "",
