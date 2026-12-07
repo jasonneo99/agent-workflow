@@ -45,6 +45,8 @@ export interface TriageProposal {
 }
 
 export const OBSOLETE_AFTER_DAYS = 14;
+const RATE_LIMIT = /rate[- ]limit/iu;
+const DIRTY_CHECKOUT = /ENVIRONMENTAL_VERIFY_FAILURE|pre-existing uncommitted changes/iu;
 const OBSOLETE_REASON = /superseded|historical|dismissed|stale source|source drift|no longer (?:exists|applies)|already (?:merged|integrated|landed)|replaced by/iu;
 
 /** A cause signature that ignores ids, numbers, paths, hashes and quoting. */
@@ -64,6 +66,10 @@ export function causeSignature(reason: string): string {
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function proposeAction(level: BlockLevel, items: readonly StuckItem[], obsoleteAfterDays: number): { action: TriageAction; rationale: string; fix: string } {
+  if (level === "host" && items.every(item => RATE_LIMIT.test(item.reason))) return { action: "requeue-after-fix", rationale: "The provider rate-limited the item; it is a temporary provider condition, not the item.",
+    fix: "Wait for the provider's rate-limit window to pass (or confirm another provider is ready with `npm run doctor`), then apply this group to requeue." };
+  if (level === "host" && items.every(item => DIRTY_CHECKOUT.test(item.reason))) return { action: "requeue-after-fix", rationale: "Verification failed on uncommitted changes that were already in the project checkout, outside the item's own changes.",
+    fix: "Commit or discard the uncommitted files named in the cause in that project checkout (`git status`), then apply this group to requeue." };
   if (level === "host") return { action: "requeue-after-fix", rationale: "The block is on the host (Docker, provider or network), not in the item.",
     fix: "Fix the host problem named in the cause, confirm `npm run doctor` passes, then apply this group to requeue each item." };
   if (level === "project") return { action: "requeue-after-fix", rationale: "The block is in project setup or policy shared by every item in the group.",

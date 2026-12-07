@@ -51,3 +51,20 @@ test("applying needs the exact preview digest, refuses needs-you and reports ski
   assert.match(result.skipped[0]!.reason, /not resumable/u);
   assert.deepEqual(calls, [`requeue ${items[0]!.runId}`, `requeue ${items[1]!.runId}`]);
 });
+
+test("rate limits and dirty checkouts are host blocks, environment bindings are project blocks", async () => {
+  const { classifyBlockLevel } = await import("./stuck-items.js");
+  const rateLimit = "Codex CLI rate limited [exit 1] (diagnostic abc). Detail: {}";
+  const dirty = "Verify failed on pre-existing uncommitted changes outside this run's footprint: apps/cli/src/x.test.ts";
+  const binding = "A source write needs a declared environment binding: src/x.ts";
+  assert.equal(classifyBlockLevel(rateLimit), "host");
+  assert.equal(classifyBlockLevel("ENVIRONMENTAL_VERIFY_FAILURE: verify command failed"), "host");
+  assert.equal(classifyBlockLevel(dirty), "host");
+  assert.equal(classifyBlockLevel(binding), "project");
+  const proposal = buildTriageProposal([item(1, "host", rateLimit), item(2, "host", dirty), item(3, "project", binding)], { olderThanHours: 1 });
+  const of = (prefix: string) => proposal.groups.find(group => group.cause.startsWith(prefix))!;
+  assert.equal(of("Codex CLI rate limited").action, "requeue-after-fix");
+  assert.match(of("Codex CLI rate limited").fix, /rate-limit window/u);
+  assert.match(of("Verify failed on pre-existing").fix, /Commit or discard the uncommitted files/u);
+  assert.match(of("A source write needs").fix, /project upgrade/u);
+});

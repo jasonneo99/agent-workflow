@@ -19,8 +19,8 @@ export interface StuckItem {
 
 export const STUCK_ITEM_HOURS = 72;
 
-const HOST = /failed to connect to the docker API|Cannot connect to the Docker daemon|docker\.sock|unable to resolve docker endpoint|context not found|spawn docker ENOENT|docker: command not found|Waiting on host|host stayed unavailable|Provider service is unavailable|Provider rate limit|circuit is cooling down|Provider availability is held|Provider health probe/iu;
-const PROJECT = /Admission preflight|setup gap|Repair commits are not enabled|execution\.environments|environment profile|not allowed by project policy|blocked pattern|allowed_write_paths|project\.yaml|acceptance contract|exact source scope|Provider authentication failed|Provider configuration is incomplete|billing is not configured|account quota|already failed before the change|test-suite repair/iu;
+const HOST = /failed to connect to the docker API|Cannot connect to the Docker daemon|docker\.sock|unable to resolve docker endpoint|context not found|spawn docker ENOENT|docker: command not found|Waiting on host|host stayed unavailable|Provider service is unavailable|Provider rate limit|rate[- ]limited|circuit is cooling down|Provider availability is held|Provider health probe|ENVIRONMENTAL_VERIFY_FAILURE|pre-existing uncommitted changes outside this run's footprint/iu;
+const PROJECT = /Admission preflight|setup gap|Repair commits are not enabled|execution\.environments|environment profile|not allowed by project policy|blocked pattern|allowed_write_paths|project\.yaml|acceptance contract|exact source scope|Provider authentication failed|Provider configuration is incomplete|billing is not configured|account quota|already failed before the change|test-suite repair|declared environment binding/iu;
 
 /** Classify a block from its reason and the run's marker receipts. */
 export function classifyBlockLevel(reason: string | null | undefined, markers: readonly string[] = []): BlockLevel {

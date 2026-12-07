@@ -949,9 +949,11 @@ It groups stuck items by level and a normalized cause and proposes one action
 per group: `requeue-after-fix` (host or project problems: fix the named cause
 first), `dismiss-obsolete` (item-level blocks that name superseded or stale
 source, or that are older than `--obsolete-days`, default 14) or `needs-you`
-(per-item decisions; never applied in bulk). The preview changes nothing and is
-also shown on `/stuck-items`. Apply one group at a time with the digest the
-preview printed:
+(per-item decisions; never applied in bulk). Provider rate limits and
+verification failures on uncommitted files already in the checkout are host
+problems; a missing declared environment binding is a project problem and opens
+a project fix task. The preview changes nothing and is also shown on
+`/stuck-items`. Apply one group at a time with the digest the preview printed:
 
 ```bash
 npm run agentflow -- stuck-triage --apply <group-id> --confirm <digest>
