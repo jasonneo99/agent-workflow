@@ -1,4 +1,13 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(npm run agentflow -- stuck-triage:*)",
+      "Bash(npm run agentflow -- test-loop:*)",
+      "Bash(npm run agentflow -- dismiss:*)",
+      "Bash(npm run -s agentflow -- dismiss:*)",
+      "Bash(npm run migrate-storage)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {
