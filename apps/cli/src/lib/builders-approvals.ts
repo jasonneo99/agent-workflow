@@ -3,6 +3,7 @@ import type { ApprovalAutopilotResult, ApprovalAutopilotRisk, ApprovalBacklogCat
 import { approveAndExecuteAction, commandAvailable, countStrings, ensureProjectSubdir, evaluateRoleGate, executeApprovedAction, isDismissedApproval, isExecutableApprovalAction, isRecord, loadApprovalProjectConfig, loadLocalProjectConfig, normalizeActorRole, resolveLocalProjectRootUri, resumeBlockedRunAfterResolvedApprovals, stringFromRecord, truncateText } from "./builders-shared.js";
 import { loadProjectConfig } from "../../../../packages/agent-registry/src/loaders.js";
 import { type ProjectConfig, projectConfigSchema } from "../../../../packages/agent-registry/src/schemas.js";
+import { classifyApprovalTier } from "../../../../packages/policy-engine/src/index.js";
 import { assertCommandAllowed } from "../../../../packages/local-tools/src/command-executor.js";
 import { assertFileWriteAllowed } from "../../../../packages/local-tools/src/file-writer.js";
 import { resolveLocalProjectPath } from "../../../../packages/runtime-root/src/index.js";
@@ -772,17 +773,44 @@ export async function processDashboardApprovalRuleAction(ctx: CliContext, input:
   };
 }
 
+/** Whether approving this action from a reply (mobile, studio, chat) should
+ * also execute it, as `approvals --approve-execute` does. Only local commands,
+ * file writes and executor adapters outside the protected tier qualify; policy
+ * changes, recovery admissions, artifact and mirror actions and every
+ * protected category still need an explicit execute. */
+export function approvalExecutesOnApprove(approval: Pick<DashboardActionApproval, "actionType" | "target">, project?: Pick<ProjectConfig, "actions"> | null): { execute: boolean; reason: string } {
+  if (approval.actionType !== "local_command" && approval.actionType !== "file_write" && approval.actionType !== "executor_adapter") {
+    return { execute: false, reason: `${approval.actionType} approvals need an explicit execute` };
+  }
+  const tier = classifyApprovalTier({ actionType: approval.actionType, target: approval.target,
+    projectProtected: { commands: project?.actions.protected_command_patterns, writePaths: project?.actions.protected_write_paths } });
+  return tier.tier === "protected" ? { execute: false, reason: `${tier.reason}; needs an explicit execute` } : { execute: true, reason: tier.reason };
+}
+
 export async function processRequesterApprovalReply(input: {
   approvalId: string;
   decision: string;
   actor: string;
   note?: string;
-}): Promise<DashboardFollowUpResult> {
+}, ctx?: CliContext): Promise<DashboardFollowUpResult> {
   const approvalId = input.approvalId.trim();
   const normalized = input.decision.trim().toLowerCase();
   if (!approvalId) return { ok: false, error: "Missing approval id." };
   if (normalized !== "approve" && normalized !== "reject") {
     return { ok: false, error: `Decision must be "approve" or "reject", got: ${input.decision}` };
+  }
+  let awaitingExecution = "";
+  if (normalized === "approve" && ctx) {
+    const pending = await getActionApproval(approvalId);
+    if (pending?.status === "pending" && isExecutableApprovalAction(pending.actionType)) {
+      const project = await loadApprovalProjectConfig(ctx, pending).catch(() => null);
+      const plan = approvalExecutesOnApprove(pending, project);
+      if (plan.execute) {
+        return approveAndExecuteAction(ctx, { approvalId, actor: input.actor.trim() || "requester", approveActorRole: "approver",
+          executeActorRole: "operator", note: input.note?.trim() || "Requester reply: approve and execute" });
+      }
+      awaitingExecution = `\nNot executed (${plan.reason}). Run: npm run agentflow -- approvals --execute ${approvalId} --actor <you> --actor-role operator`;
+    }
   }
   const decided = await decideActionApproval({
     approvalId,
@@ -801,8 +829,8 @@ export async function processRequesterApprovalReply(input: {
     runId: resumed.replacementRunId ?? decided.runId,
     redirectToRun: Boolean(resumed.replacementRunId),
     output: resumed.resumedTasks > 0
-      ? `Approval ${approvalId}: approved.\nRun ${decided.runId} resumed (${resumed.resumedTasks} task(s))${resumed.replacementRunId ? ` as ${resumed.replacementRunId}` : ""}.`
-      : `Approval ${approvalId}: approved.\nRun ${decided.runId} had no blocked tasks eligible to resume.`
+      ? `Approval ${approvalId}: approved.\nRun ${decided.runId} resumed (${resumed.resumedTasks} task(s))${resumed.replacementRunId ? ` as ${resumed.replacementRunId}` : ""}.${awaitingExecution}`
+      : `Approval ${approvalId}: approved.\nRun ${decided.runId} had no blocked tasks eligible to resume.${awaitingExecution}`
   };
 }
 

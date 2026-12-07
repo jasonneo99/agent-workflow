@@ -71,3 +71,28 @@ export async function listStuckItems(input: { olderThanHours?: number; limit?: n
 export function summarizeStuckItems(items: readonly StuckItem[]): { total: number; host: number; project: number; item: number } {
   return { total: items.length, host: items.filter(i => i.level === "host").length, project: items.filter(i => i.level === "project").length, item: items.filter(i => i.level === "item").length };
 }
+
+/** An approval that was approved but never executed, while the stage that
+ * asked for it stays parked: a parked stage only wakes on execution. */
+export interface ApprovedAwaitingExecution {
+  approvalId: string;
+  runId: string;
+  projectName: string;
+  actionType: string;
+  target: string;
+  decidedBy: string | null;
+  ageHours: number;
+}
+
+export async function listApprovedAwaitingExecution(input: { olderThanHours?: number; limit?: number } = {}): Promise<ApprovedAwaitingExecution[]> {
+  const hours = Math.max(0, Math.min(24 * 365, Math.floor(input.olderThanHours ?? 1)));
+  const limit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 100)));
+  return withClient(async client => (await client.query<ApprovedAwaitingExecution>(
+    `select a.id::text "approvalId", a.run_id::text "runId", p.name "projectName", a.action_type "actionType", a.target, a.decided_by "decidedBy",
+       floor(extract(epoch from (now() - coalesce(a.decided_at, a.updated_at))) / 3600)::int "ageHours"
+     from action_approvals a join workflow_tasks wt on wt.id=a.task_id and wt.run_id=a.run_id
+     join workflow_runs wr on wr.id=a.run_id join projects p on p.id=wr.project_id
+     where a.status='approved' and a.executed_at is null and wt.status='queued' and wt.available_at='infinity'::timestamptz
+       and wr.status in ('queued','leased','running') and coalesce(a.decided_at, a.updated_at) < now() - ($1::int * interval '1 hour')
+     order by coalesce(a.decided_at, a.updated_at), a.id limit $2`, [hours, limit])).rows.map(row => ({ ...row, ageHours: Number(row.ageHours) })));
+}

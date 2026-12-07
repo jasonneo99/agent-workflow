@@ -15,7 +15,7 @@ import { formatObservabilityReport } from "../../../../packages/observability/sr
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { checkServices } from "../../../../packages/storage/src/doctor.js";
 import { buildTriageProposal, applyTriageGroup, OBSOLETE_AFTER_DAYS } from "../../../../packages/storage/src/stuck-triage.js";
-import { acquireWorkIntent, dismissFailedWorkflowRun, runIsPartnerManaged, PartnerManagedRunRecoveryError, withdrawRunAsOperator, listProjectFixTasks, resolveProjectFixTask, listStuckItems, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
+import { acquireWorkIntent, dismissFailedWorkflowRun, runIsPartnerManaged, PartnerManagedRunRecoveryError, withdrawRunAsOperator, listProjectFixTasks, resolveProjectFixTask, listStuckItems, listApprovedAwaitingExecution, summarizeStuckItems, STUCK_ITEM_HOURS, getWorkflowRunDetails, listActionApprovals, listArtifacts, listWorkflowRuns, releaseWorkIntent, replayWorkflowRun, resumeWorkflowRunFromCheckpoint, seedRegistry, upsertMemoryItem } from "../../../../packages/storage/src/postgres.js";
 import { authorizeCoordinatorHistoryAction, COORDINATOR_HISTORY_ARCHIVE_CONFIRMATION, COORDINATOR_HISTORY_RESTORE_CONFIRMATION, prepareCoordinatorHistoryAction } from "../../../../packages/storage/src/coordinator-history-archive.js";
 import { buildWorkflowGraphReport, formatWorkflowGraphReport } from "../../../../packages/workflow-inspector/src/index.js";
 import { type RunEta, estimateRunEta } from "../dashboard/run-eta.js";
@@ -989,8 +989,16 @@ export function registerRunsCommands(program: Command, ctx: CliContext): void {
         console.log(options.json ? JSON.stringify(result, null, 2) : `Group ${result.groupId} (${result.action}): applied ${result.applied.length}, skipped ${result.skipped.length}.${result.skipped.map(item => `\n- ${item.runId}: ${item.reason}`).join("")}`);
         return;
       }
-      if (options.json) { console.log(JSON.stringify(proposal, null, 2)); return; }
+      if (options.json) { console.log(JSON.stringify({ ...proposal, approvedAwaitingExecution: await listApprovedAwaitingExecution({ olderThanHours: hours }) }, null, 2)); return; }
+      const awaiting = await listApprovedAwaitingExecution({ olderThanHours: hours });
       console.log(`Dry run: ${proposal.total} stuck item(s) older than ${hours}h in ${proposal.groups.length} group(s). Nothing was changed.`);
+      if (awaiting.length) {
+        console.log(`\nApproved, awaiting execution: ${awaiting.length}. Each stage stays parked until its approval is executed.`);
+        for (const item of awaiting) {
+          console.log(`- ${item.approvalId} · ${item.projectName} · ${item.actionType} ${item.target.slice(0, 80)} · approved ${item.ageHours}h ago${item.decidedBy ? ` by ${item.decidedBy.split(":")[0]}` : ""} · run ${item.runId}`);
+          console.log(`  Execute: npm run agentflow -- approvals --execute ${item.approvalId} --actor <you> --actor-role operator`);
+        }
+      }
       for (const group of proposal.groups) {
         console.log(`\n[${group.groupId}] ${group.action} · ${group.level} · ${group.count} item(s) · ${group.newestHours}-${group.oldestHours}h · ${group.projects.join(", ")}`);
         console.log(`  Cause: ${group.cause}`);

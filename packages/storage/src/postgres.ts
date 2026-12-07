@@ -5,7 +5,7 @@ export { withdrawRunAsOperator, WITHDRAW_RUN_CONFIRMATION } from "./operator-run
 export { isPartnerManagedRun, runIsPartnerManaged, PartnerManagedRunRecoveryError } from "./managed-run-recovery.js";
 export { attachProjectFixTask, listProjectFixTasks, resolveProjectFixTask, type ProjectFixTask } from "./project-fix-tasks.js";
 export { blockOrDeferWorkflowTask, retryableHold, exhaustedHoldMessage, RETRY_LIMITS } from "./task-retry.js";
-export { listStuckItems, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
+export { listStuckItems, listApprovedAwaitingExecution, type ApprovedAwaitingExecution, summarizeStuckItems, classifyBlockLevel, STUCK_ITEM_HOURS, type StuckItem, type BlockLevel } from "./stuck-items.js";
 export { recurringBatchPauseReason, recurringBatchDuplicateReason, resumeRecurringBatch, RecurringBatchPausedError, RecurringBatchDuplicateError } from "./recurring-batch-guard.js";
 export {
   checkpointWorkflowTaskContinuation, holdWorkflowTaskForApprovals, workflowRunLeaseTransitionKey,

@@ -1679,7 +1679,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
         decision: form.get("decision") ?? "",
         actor: form.get("actor") ?? "dashboard-requester",
         note: form.get("note") ?? undefined
-      });
+      }, ctx);
       respondDashboardAction(request, response, form, result, "/studio");
       return;
     }

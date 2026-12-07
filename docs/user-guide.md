@@ -953,7 +953,10 @@ source, or that are older than `--obsolete-days`, default 14) or `needs-you`
 verification failures on uncommitted files already in the checkout are host
 problems; a missing declared environment binding is a project problem and opens
 a project fix task. The preview changes nothing and is also shown on
-`/stuck-items`. Apply one group at a time with the digest the preview printed:
+`/stuck-items`. It also lists approvals that were approved but never executed
+while the stage that asked for them stays parked (a parked stage wakes only on
+execution), each with its `approvals --execute` command. Apply one group at a
+time with the digest the preview printed:
 
 ```bash
 npm run agentflow -- stuck-triage --apply <group-id> --confirm <digest>
@@ -1394,6 +1397,14 @@ npm run agentflow -- approvals --approve-execute <approval-id> --actor "Your Nam
 
 This keeps the workflow receipt trail intact while avoiding a stale
 client-owned stdio connection.
+
+Approving through a reply (`npm run agentflow -- reply <approval-id> approve`,
+the studio reply form, or a mobile or chat client that uses them) also executes
+the action, as `--approve-execute` does, when it is a local command, file write
+or executor adapter outside the protected tier. Policy changes, recovery
+admissions, artifact and mirror actions and every protected category (deploy,
+destructive, secrets, push/publish, outside the project, project-protected) are
+only approved; the reply names the `approvals --execute` command to run.
 
 When the active provider exposes a models endpoint, the Info page also lists available models and lets you update the active model without editing `.env` manually. The selector writes the provider-specific model variable, such as `OPENAI_MODEL`, `LOCAL_MODEL_NAME`, `BYO_MODEL_NAME`, `OPENAI_COMPATIBLE_MODEL`, or `BEDROCK_MODEL`. For OpenAI, `OPENAI_MODEL=auto` refreshes the live model catalog and chooses tier models automatically; exact `OPENAI_MODEL_*` values are only needed for pinned reproducible runs. Local runtimes use `LOCAL_MODEL_BASE_URL` and default to `http://localhost:11434/v1` for Ollama-compatible OpenAI endpoints. Model changes apply to new workflow tasks; restart long-running workers if they were already active.
 

@@ -660,7 +660,7 @@ export function registerApprovalsCommands(program: Command, ctx: CliContext): vo
         process.exitCode = 1;
         return;
       }
-      const result = await processRequesterApprovalReply({ approvalId, decision, actor: options.actor, note: options.note });
+      const result = await processRequesterApprovalReply({ approvalId, decision, actor: options.actor, note: options.note }, ctx);
       if (!result.ok) {
         console.error(result.error);
         process.exitCode = 1;
