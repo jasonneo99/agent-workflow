@@ -49,6 +49,6 @@ test("Partner-managed runs refuse generic dismiss and close through operator wit
     "select status, (select count(*)::int from action_receipts where run_id=$1 and action_type='workflow_run_withdrawn') withdrawn from workflow_runs where id=$1", [managed.runId])).rows[0]);
   assert.deepEqual(after, { status: "blocked", withdrawn: 1 }, "history and status are kept; the run leaves queue views");
   assert.equal(await api.withdrawRunAsOperator({ runId: managed.runId, actor: "owner", instruction: "again" }), uri, "repeating is idempotent");
-  const intents = await withClient(async c => (await c.query("select count(*)::int n from work_intents where owner like 'cli-withdrawal:%' and expires_at>clock_timestamp()")).rows[0].n);
+  const intents = await withClient(async c => (await c.query("select count(*)::int n from work_intents where owner=$1 and expires_at>clock_timestamp()", [`cli-withdrawal:${managed.runId}`])).rows[0].n);
   assert.equal(intents, 0, "the withdrawal intent is released");
 });

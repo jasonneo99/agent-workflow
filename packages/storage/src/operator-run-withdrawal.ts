@@ -52,6 +52,47 @@ async function reconcileExpiredPrewriteClaims(client:Client,runId:string):Promis
   return reconciled;
 }
 
+/** Close expired command claims whose worker lost its lease mid-command, but
+ * only when all four hold: (1) the run recorded a lease-expiry requeue after the
+ * claim began and before it expired; (2) no output was ever recorded for the
+ * claim; (3) the command is a verification command declared in the run's policy
+ * snapshot; (4) a later claim for the same command in this run completed. The
+ * disposition is "abandoned, outcome unknown, superseded"; it never reports
+ * that the command succeeded or had no effect. Only withdrawal accepts it.
+ */
+async function reconcileAbandonedCommandClaims(client:Client,runId:string):Promise<number>{
+  const expired=(await client.query(`select idempotency_key from side_effect_receipts
+    where project_id=$1::text and operation='local_command' and status in('pending','uncertain') and claim_expires_at<=clock_timestamp() limit 1`,[runId])).rowCount;
+  if(!expired)return 0;
+  const claims=(await client.query(`select c.idempotency_key,c.target,c.created_at,
+      (select l.idempotency_key from side_effect_receipts l where l.project_id=c.project_id and l.operation='local_command'
+        and l.target=c.target and l.status='completed' and l.created_at>c.created_at order by l.created_at limit 1) superseded_by,
+      (select min(r.created_at) from action_receipts r where r.run_id=$1::text::uuid
+        and r.action_type in('expired_worker_lease_requeued','stage_requeued')
+        and r.created_at>c.created_at and r.created_at<c.claim_expires_at) lease_expired_at
+    from side_effect_receipts c join workflow_runs wr on wr.id=$1::text::uuid
+    where c.project_id=$1::text and c.operation='local_command' and c.status in('pending','uncertain')
+      and c.claim_expires_at<=clock_timestamp() and c.receipt='{}'::jsonb
+      and (jsonb_path_exists(wr.policy_snapshot,'lax $.execution.environments.profiles.*.verification[*].commands[*] ? (@ == $t)',jsonb_build_object('t',c.target))
+        or jsonb_path_exists(wr.policy_snapshot,'lax $.actions.verification_recipes[*].commands[*] ? (@ == $t)',jsonb_build_object('t',c.target)))
+      and not exists(select 1 from artifacts a where a.run_id=$1::text::uuid and a.uri='db://workflow_runs/'||$1::text||'/command_output/'||c.idempotency_key)
+    order by c.idempotency_key for update of c`,[runId])).rows;
+  let reconciled=0;
+  for(const claim of claims){
+    if(!claim.superseded_by||!claim.lease_expired_at)continue;
+    const receipt={version:1,disposition:'abandoned',outcomeKnown:false,reason:'expired-lease-abandoned-verification-command',
+      idempotencyKey:claim.idempotency_key,target:claim.target,leaseExpiredAt:claim.lease_expired_at,supersededBy:claim.superseded_by};
+    const changed=await client.query(`update side_effect_receipts set status='abandoned',receipt=$3::jsonb,claim_token=null,claim_expires_at=null
+      where project_id=$1::text and idempotency_key=$2 and status in('pending','uncertain')`,[runId,claim.idempotency_key,JSON.stringify(receipt)]);
+    if(changed.rowCount!==1)continue;
+    await appendActionReceipt(client,{runId,agentId:'workflow-orchestrator',actionType:'expired_command_claim_abandoned',
+      target:claim.idempotency_key,summary:'Expired verification command claim: its worker lease expired before any output was recorded and a later run of the same command completed. Outcome unknown; superseded.',
+      metadata:JSON.stringify(receipt)});
+    reconciled++;
+  }
+  return reconciled;
+}
+
 /** Direct human withdrawal is distinct from archiving a successfully replaced
  * contract. It grants no recovery/acceptance authority and never erases history.
  */
@@ -84,6 +125,7 @@ export async function withdrawUnacceptedRunOnClient(client: Client, input: Withd
     and expires_at>clock_timestamp() and file_scopes=$4::jsonb for update`,
   [input.projectId,input.owner,input.intentFence,JSON.stringify([`runtime/withdrawals/${input.runId}`])])).rowCount) throw Error("Fresh exact withdrawal intent required.");
   const reconciledPrewriteClaims=await reconcileExpiredPrewriteClaims(client,input.runId);
+  const abandonedCommandClaims=await reconcileAbandonedCommandClaims(client,input.runId);
   const unresolved = await client.query(`select 1 where
     exists(select 1 from workflow_tasks where run_id=$1::uuid and status in('queued','leased','running'))
     or exists(select 1 from action_approvals where run_id=$1::uuid and status in('pending','approved','executing','failed'))
@@ -93,7 +135,7 @@ export async function withdrawUnacceptedRunOnClient(client: Client, input: Withd
         q.child_run_id is null or child.status not in('blocked','failed','cancelled','completed')
         or exists(select 1 from workflow_tasks where run_id=q.child_run_id and status in('queued','leased','running'))
         or exists(select 1 from action_approvals where run_id=q.child_run_id and status in('pending','approved','executing','failed'))))
-    or exists(select 1 from side_effect_receipts where project_id=$1::text and status not in('completed','rejected'))`, [input.runId]);
+    or exists(select 1 from side_effect_receipts where project_id=$1::text and status not in('completed','rejected','abandoned'))`, [input.runId]);
   if (unresolved.rowCount) {
     throw Error("Stop or reconcile active work and unresolved effects before withdrawing this run.");
   }
@@ -122,7 +164,7 @@ export async function withdrawUnacceptedRunOnClient(client: Client, input: Withd
     originatingThreadId:chatBound?input.originatingThreadId:null,
     ...(operatorBound?{operatorSessionId:input.operatorSessionId,originalOriginDigest:input.originalOriginDigest,originalRunOrigin}:{}),
     originalTask:run.task,originalTaskDigest:input.originalTaskDigest,
-    historicalStatus:run.status,coordinatorUncertaintyClosed:true,reconciledPrewriteClaims,actor:input.actor,instruction:input.instruction };
+    historicalStatus:run.status,coordinatorUncertaintyClosed:true,reconciledPrewriteClaims,abandonedCommandClaims,actor:input.actor,instruction:input.instruction };
   await client.query("insert into artifacts(run_id,kind,uri,content) values($1::uuid,'operator_run_withdrawal',$2,$3::jsonb)", [input.runId,uri,JSON.stringify(content)]);
   await appendActionReceipt(client, { runId:input.runId,agentId:"workflow-orchestrator",actionType:"workflow_run_withdrawn",target:input.runId,
     summary:"Direct human withdrew this exact unsuccessful run. History is retained; no acceptance, replay or replacement authority is inferred.",metadata:JSON.stringify(content) });

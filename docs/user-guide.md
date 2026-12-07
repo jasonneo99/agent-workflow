@@ -977,6 +977,15 @@ button: it grants no acceptance, replay or execution authority, and it is
 refused while the run still has active tasks, open approvals or unresolved
 side effects.
 
+Withdrawal closes two kinds of expired claim on its own, recording each one.
+A file write that failed on a parser rejection is recorded as having no effect.
+A verification command is recorded as "abandoned, outcome unknown, superseded"
+when all four of these hold: its worker lease expired while it ran (the run
+has a lease-expiry requeue receipt), no output was ever recorded for it, the
+run's policy declares it as a verification command, and a later run of the same
+command in that run completed. Any other unresolved claim still refuses the
+withdrawal.
+
 A group that changed since the preview gets a new digest, so an old
 confirmation is refused. Requeue uses checkpoint resume and dismissal uses the
 existing dismissal receipt, so every applied item keeps its history.
