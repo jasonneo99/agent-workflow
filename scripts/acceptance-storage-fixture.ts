@@ -87,6 +87,9 @@ export async function verifyAcceptanceStorage(client: pg.Client): Promise<void> 
   await recordRunAction({ runId, agentId: "workflow-orchestrator", actionType: "direct_repair_validation", target: "synthetic-governed-fix",
     summary: "Synthetic resolved verification checks", artifactKind: "direct_repair_validation", artifactContent: { acceptanceContract: proposal },
     idempotencyKey: "synthetic-governed-fix" });
+  // Repair dispatch cools down after each claim; age the first claim past it so
+  // only the evidence rule decides whether validated checks rearm dispatch.
+  await client.query("update artifacts set created_at=created_at - interval '2 hours' where run_id=$1 and kind='repair_dispatch_claim'", [runId]);
   assert.equal(await reserveSupervisedRepair(repair), true);
   assert.equal(await reserveSupervisedRepair(repair), false);
   await recordRunAction({ runId, agentId: "workflow-orchestrator", actionType: "direct_repair_validation", target: "synthetic-copied-report",
@@ -95,7 +98,10 @@ export async function verifyAcceptanceStorage(client: pg.Client): Promise<void> 
   assert.equal(await reserveSupervisedRepair(repair), false, "A new report referencing unchanged checks cannot rearm repair");
   console.log("REPAIR_BREAKER_LIVE_PASSED: one concurrent dispatch, unchanged suppression, validated-fix rearm");
   console.log("SOURCE_PROVENANCE_LIVE_PASSED: actual file hashes; changed source, changed scope and missing observation rejected despite matching receipt digests");
-  const atomicInput = { projectName: "Synthetic atomic enrollment", projectRootUri: "synthetic://atomic-enrollment", projectProfile: "test", projectConfig: {},
+  // Project registration accepts only an absolute top-level root, so the
+  // synthetic project gets its own disposable directory.
+  const atomicRoot = await fs.mkdtemp(path.join(os.tmpdir(), "agentflow-atomic-enrollment-"));
+  const atomicInput = { projectName: "Synthetic atomic enrollment", projectRootUri: atomicRoot, projectProfile: "test", projectConfig: {},
     workflow: workflowSchema.parse({ id: "live-continuation-fixture", name: "Synthetic", description: "Synthetic", lead: "continuation-fixture", stages: [{ id: "verify", agent: "continuation-fixture", goal: "Verify", output: "evidence" }] }),
     task: "Synthetic atomic enrollment", autonomy: "guarded", policyProfile: "local", policySnapshot: {}, policySnapshotHash: "synthetic",
     acceptanceRequirements: { subjectHash, sourcePaths: ["source.txt"], deliverables: structuredClone(contract.deliverables) } };
@@ -139,4 +145,5 @@ export async function verifyAcceptanceStorage(client: pg.Client): Promise<void> 
   console.log("DELIVERY_METRICS_STORAGE_LIVE_PASSED: actual run/receipt/approval/terminal artifact joins; unverified nulls and verified delivery; durable report linkage");
   console.log("ATOMIC_ENROLLMENT_LIVE_PASSED: contract and receipt created before visibility; duplicate suppressed; invalid enrollment rolls back run");
   console.log("STRUCTURED_ACCEPTANCE_LIVE_PASSED: missing and tampered receipts rejected; incomplete terminal gates roll back task, artifact and receipt; four gates and production completion passed");
+  await fs.rm(atomicRoot, { recursive: true, force: true });
 }

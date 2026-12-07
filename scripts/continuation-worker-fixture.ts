@@ -265,7 +265,9 @@ test("real workers consume durable continuation across processes", async (t) => 
             assert.equal((await client.query("select count(*)::int as n from action_receipts where run_id=$1 and action_type='local_command_reused'", [runId])).rows[0].n, 1);
           } else {
             assert.equal(checkpoint.content.round, 3);
-            assert.match(String(output.content.blockedReason), /follow-up budget was exhausted/);
+            // A fresh final receipt exhausts the action-result follow-ups; a reused one
+            // exhausts the reused-result observations. Either way the stage blocks.
+            assert.match(String(output.content.blockedReason), /(?:action-result follow-up|reused-result observation) budget was exhausted/);
             assert.equal((await client.query("select count(*)::int as n from action_receipts where run_id=$1 and action_type='stage_completed'", [runId])).rows[0].n, 0);
           }
         }
