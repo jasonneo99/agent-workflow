@@ -468,7 +468,7 @@ test("retry preserves terminal history until independently verified recovery", (
 });
 
 test("stale terminal run reconciliation only repairs terminal child-task runs", () => {
-  const source = readFileSync(new URL("./postgres.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./stale-run-reconciliation.ts", import.meta.url), "utf8");
 
   assert.match(
     source,
