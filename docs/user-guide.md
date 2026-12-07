@@ -952,7 +952,9 @@ source, or that are older than `--obsolete-days`, default 14) or `needs-you`
 (per-item decisions; never applied in bulk). Provider rate limits and
 verification failures on uncommitted files already in the checkout are host
 problems; a missing declared environment binding is a project problem and opens
-a project fix task. The preview changes nothing and is also shown on
+a project fix task. Completion receipts under `.agent-workflow/receipts/` are
+run bookkeeping and need no environment binding; they still need
+`allowed_write_paths` and are refused under `blocked_write_paths`. The preview changes nothing and is also shown on
 `/stuck-items`. It also lists approvals that were approved but never executed
 while the stage that asked for them stays parked (a parked stage wakes only on
 execution), each with its `approvals --execute` command. Apply one group at a

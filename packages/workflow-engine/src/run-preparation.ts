@@ -22,6 +22,21 @@ export function assertStageWriteAdmission(task:Pick<ClaimedWorkflowTask,'stagePa
  const paths=Array.isArray(grants)?grants:project.actions.allowed_write_paths;
  if(!paths.some(relative=>{try{assertFilePathAllowed(relative,project);return true;}catch{return false;}}))throw Error('This stage requires source authoring but has no effective authorized write path.');
 }
+/** Completion receipts are run bookkeeping, not buildable source: no environment
+ * profile builds or tests them, so they need no environment binding. Project
+ * write policy (allowed and blocked paths) still applies to them. */
+export const RUN_RECEIPT_DIRECTORY='.agent-workflow/receipts';
+export function isRunReceiptPath(relative:string):boolean{
+ const parts=relative.split('/');
+ return relative.startsWith(RUN_RECEIPT_DIRECTORY+'/')&&parts.length>=3&&parts.every(part=>part!==''&&part!=='.'&&part!=='..')&&!/[\\\x00-\x1f]/u.test(relative);
+}
+/** Write policy first, then an environment binding for everything except run receipts. */
+export function assertSourceWriteAdmission(relative:string,project:ProjectConfig,plans:readonly Pick<EnvironmentPlan,'spec'>[]):void{
+ assertFilePathAllowed(relative,project);
+ if(isRunReceiptPath(relative))return;
+ const declared=plans.some(plan=>!plan.spec.source_exclude_paths?.some(excluded=>relative===excluded||relative.startsWith(excluded+'/'))&&[...plan.spec.source_paths,...plan.spec.dependency_paths].some(source=>relative===source||relative.startsWith(source+'/')));
+ if(!declared)throw Error('A source write needs a declared environment binding: '+relative);
+}
 export interface PreparedTaskExecution {
  root:string;workspace?:RunWorkspace;commands:string[];
  readiness?:EnvironmentEvidence[];
@@ -133,10 +148,9 @@ export async function prepareTaskExecution(task:ClaimedWorkflowTask,canonicalRoo
   const plans=await pipelineEnvironmentPlans(canonicalRoot,project,task.runId,task.workflowId,task.stageId);
   const workspace=await prepareRunWorkspace({canonicalRoot,runId:task.runId,plans,assertAuthority});
   const beforeWrite=async(relative:string,verifiedPostimageHash?:string)=>{
-   await assertAuthority();assertFilePathAllowed(relative,project);
+   await assertAuthority();
    if(Array.isArray(task.executionWritePaths)&&!task.executionWritePaths.includes(relative))throw Error('This source path is outside the exact new task grant: '+relative);
-   const declared=plans.some(plan=>!plan.spec.source_exclude_paths?.some(excluded=>relative===excluded||relative.startsWith(excluded+'/'))&&[...plan.spec.source_paths,...plan.spec.dependency_paths].some(source=>relative===source||relative.startsWith(source+'/')));
-   if(!declared)throw Error('A source write needs a declared environment binding: '+relative);
+   assertSourceWriteAdmission(relative,project,plans);
    const original=workspace.sourceFiles.find(file=>file.path===relative),absolute=path.join(canonicalRoot,relative);
    let current:string|null=null;
    try{const stat=await fs.lstat(absolute);if(!stat.isFile()||await fs.realpath(absolute)!==absolute)throw Error('Canonical source is not a regular owning file');current=hash(await fs.readFile(absolute));}catch(error:any){if(error.code!=='ENOENT')throw error;}
