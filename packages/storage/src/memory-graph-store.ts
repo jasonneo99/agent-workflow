@@ -9,6 +9,7 @@ import { MemoryGraph, type MemoryEdge, type MemoryNode, type MemoryNodeType, typ
 
 const NODE_TYPES: MemoryNodeType[] = ["goal", "task", "evidence", "artifact", "decision", "action", "result"];
 const EDGE_TYPES: MemoryEdgeType[] = ["decomposes", "supports", "produces", "decided_by", "executes", "leads_to", "supersedes", "relates"];
+const snapshots = new WeakMap<MemoryGraph, {projectId:string;generation:string}>();
 
 function assertNodeType(value: string): MemoryNodeType {
   if ((NODE_TYPES as string[]).includes(value)) return value as MemoryNodeType;
@@ -22,10 +23,15 @@ function assertEdgeType(value: string): MemoryEdgeType {
 
 /** Persist a project's memory graph (upsert; safe to call after every stage). */
 export async function saveMemoryGraph(projectId: string, graph: MemoryGraph): Promise<{ nodes: number; edges: number }> {
+  const snapshot=snapshots.get(graph);
+  if(snapshot&&snapshot.projectId!==projectId)throw new Error('Memory snapshot belongs to another project; load the intended project before writing.');
   const data = JSON.parse(graph.serialize()) as { nodes: MemoryNode[]; edges: MemoryEdge[] };
   return withClient(async (client) => {
     await client.query("begin");
     try {
+      await client.query('insert into memory_graph_epochs(project_id) values($1) on conflict(project_id) do nothing',[projectId]);
+      const generation=String((await client.query('select generation::text from memory_graph_epochs where project_id=$1 for update',[projectId])).rows[0].generation);
+      if(generation!==(snapshot?.generation??'0'))throw new Error('Stale memory snapshot crosses a deletion boundary; reload before writing.');
       let nodes = 0;
       for (const node of data.nodes) {
         await client.query(
@@ -49,6 +55,7 @@ export async function saveMemoryGraph(projectId: string, graph: MemoryGraph): Pr
         edges += 1;
       }
       await client.query("commit");
+      snapshots.set(graph,{projectId,generation});
       return { nodes, edges };
     } catch (error) {
       await client.query("rollback");
@@ -60,6 +67,9 @@ export async function saveMemoryGraph(projectId: string, graph: MemoryGraph): Pr
 /** Load a project's memory graph. Returns an empty graph when none is stored. */
 export async function loadMemoryGraph(projectId: string): Promise<MemoryGraph> {
   return withClient(async (client) => {
+    await client.query('begin isolation level repeatable read read only');
+    try {
+    const generation=String((await client.query('select generation::text from memory_graph_epochs where project_id=$1',[projectId])).rows[0]?.generation??'0');
     const nodeRows = await client.query(
       `select node_id as "nodeId", node_type as "nodeType", title, body,
               token_estimate as "tokenEstimate", created_at as "createdAt", metadata
@@ -102,15 +112,23 @@ export async function loadMemoryGraph(projectId: string): Promise<MemoryGraph> {
         (graph as unknown as { superseded: Set<string> }).superseded.add(edge.to);
       }
     }
+    await client.query('commit');
+    snapshots.set(graph,{projectId,generation});
     return graph;
+    } catch(error) {await client.query('rollback');throw error;}
   });
 }
 
-/** Remove a project's memory graph (GDPR / reset path). */
+/** Remove a project's memory content atomically, retaining a stale-writer fence. */
 export async function deleteMemoryGraph(projectId: string): Promise<void> {
   await withClient(async (client) => {
+    await client.query('begin');
+    try {
+    await client.query('insert into memory_graph_epochs(project_id,generation) values($1,1) on conflict(project_id) do update set generation=memory_graph_epochs.generation+1',[projectId]);
     await client.query("delete from memory_edges where project_id = $1", [projectId]);
     await client.query("delete from memory_nodes where project_id = $1", [projectId]);
+    await client.query('commit');
+    }catch(error){await client.query('rollback');throw error;}
   });
 }
 

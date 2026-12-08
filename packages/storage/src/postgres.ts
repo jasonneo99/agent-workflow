@@ -446,6 +446,12 @@ export async function migrateStorage(): Promise<void> {
     await client.query(`CREATE INDEX IF NOT EXISTS workflow_handoff_events_handoff_created_idx ON workflow_handoff_events(handoff_id, created_at)`);
     await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS workflow_handoff_events_one_proposal_idx ON workflow_handoff_events(handoff_id) WHERE status = 'proposed'`);
     await client.query(`
+      CREATE TABLE IF NOT EXISTS memory_graph_epochs (
+        project_id text PRIMARY KEY,
+        generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0)
+      )
+    `);
+    await client.query(`
       CREATE TABLE IF NOT EXISTS memory_nodes (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         project_id text NOT NULL,
