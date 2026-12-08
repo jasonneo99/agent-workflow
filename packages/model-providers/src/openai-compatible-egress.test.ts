@@ -82,3 +82,41 @@ test("compatible dispatch audits stage and summary recipients, failures and usag
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test("summary refinement rejects malformed and blank output with one body-free failure observation", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "invalid-summary-egress-"));
+  const previousFetch = globalThis.fetch;
+  const names = ["SYNTHETIC_SUMMARY_BASE", "SYNTHETIC_SUMMARY_MODEL", "SYNTHETIC_SUMMARY_MODEL_FAST", "AGENTFLOW_EGRESS_LOG_DIR"];
+  const previous = names.map(name => process.env[name]);
+  process.env.AGENTFLOW_EGRESS_LOG_DIR = directory;
+  process.env.SYNTHETIC_SUMMARY_BASE = "https://synthetic.invalid/v1";
+  process.env.SYNTHETIC_SUMMARY_MODEL = process.env.SYNTHETIC_SUMMARY_MODEL_FAST = "synthetic-summary-model";
+  try {
+    for (const content of ["null", "{}", "[]", "not-json", '{"summary":false}', '{"summary":""}', '{"summary":" \\n\\t"}', '{"keyFacts":["private-body-sentinel"]}']) {
+      let calls = 0;
+      clearEgressLog();
+      globalThis.fetch = async (input) => {
+        assert.equal(String(input), "https://synthetic.invalid/v1/chat/completions"); calls++;
+        return new Response(JSON.stringify({ id: "synthetic-response", choices: [{ message: { content } }],
+          usage: { prompt_tokens: 13, completion_tokens: 5 } }), { headers: { "content-type": "application/json" } });
+      };
+      const provider = new OpenAICompatibleProvider({ id: "synthetic-compatible", baseUrlEnv: names[0], modelEnv: names[1] });
+      await assert.rejects(provider.summarizeFile({ sourceUri: "private-source-sentinel", content: "private-body-sentinel", deterministicSummary: "existing deterministic summary" }),
+        (error: any) => error.code === "PROVIDER_SUMMARY_INVALID" && error.retryable === false && !/private-/u.test(error.message));
+      assert.equal(calls, 1);
+      const entries = readEgressLog();
+      assert.equal(entries.length, 1); assert.equal(entries[0].operation, "summary");
+      assert.equal(entries[0].error, "invalid_output"); assert.equal(entries[0].model, "synthetic-summary-model");
+      assert.equal(entries[0].promptTokens, 13); assert.equal(entries[0].completionTokens, 5);
+      assert.doesNotMatch(JSON.stringify(entries), /private-|not-json/);
+    }
+    const persisted = await fs.readFile(path.join(directory, "egress.jsonl"), "utf8");
+    assert.equal(persisted.trim().split("\n").length, 8);
+    assert.doesNotMatch(persisted, /private-|not-json/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    names.forEach((name, i) => { if (previous[i] === undefined) delete process.env[name]; else process.env[name] = previous[i]; });
+    clearEgressLog();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

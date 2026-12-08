@@ -180,12 +180,24 @@ export class OpenAICompatibleProvider implements ModelProvider {
         durationMs: Date.now() - egressStart, error: failure.kind, statusCode: failure.status });
       throw error;
     }
+    let parsed: FileSummaryJsonArtifact;
+    try {
+      parsed = normalizeFileSummaryArtifact(extractJsonObject(response.choices[0]?.message.content ?? "") as FileSummaryJsonArtifact);
+      if (!parsed.summary.trim()) throw new Error("Missing summary.");
+    } catch {
+      logEgress({ providerId: this.id, operation: "summary", model, host,
+        endpoint: endpoint + "/chat/completions", method: "POST", error: "invalid_output",
+        durationMs: Date.now() - egressStart,
+        promptTokens: response.usage?.prompt_tokens, completionTokens: response.usage?.completion_tokens });
+      throw Object.assign(new Error("Compatible provider returned an empty or invalid file summary."), {
+        code: "PROVIDER_SUMMARY_INVALID", retryable: false
+      });
+    }
     logEgress({ providerId: this.id, operation: "summary", model, host,
       endpoint: endpoint + "/chat/completions", method: "POST",
       durationMs: Date.now() - egressStart,
       promptTokens: response.usage?.prompt_tokens, completionTokens: response.usage?.completion_tokens });
 
-    const parsed = normalizeFileSummaryArtifact(extractJsonObject(response.choices[0]?.message.content ?? "") as FileSummaryJsonArtifact);
     const summary = [
       parsed.summary,
       parsed.keyFacts.length ? `Key facts: ${parsed.keyFacts.join(" | ")}` : "",

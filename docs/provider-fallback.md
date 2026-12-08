@@ -120,6 +120,12 @@ usage and failure category without source bodies. Stage calls also record
 run/task/stage/workflow identity. SDK retries are disabled: the executor owns
 bounded stage retries, and a summary failure surfaces to its caller.
 
+Compatible summary calls also require a nonblank summary in the parsed response.
+Empty or malformed output raises `PROVIDER_SUMMARY_INVALID` rather than returning
+an empty refined result. Its single egress observation records `invalid_output`,
+the recipient and available usage; it retains no response body. HTTP success
+alone is not successful refinement, and this validation starts no hidden retry.
+
 ## Assistant client contract
 
 A compatible assistant calls the existing authenticated queue endpoint exactly
