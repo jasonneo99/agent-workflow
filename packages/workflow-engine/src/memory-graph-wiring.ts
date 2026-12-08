@@ -14,7 +14,7 @@
  * disabled when AGENTFLOW_MEMORY_GRAPH=0. The memory graph must never break
  * stage execution: every failure degrades to "no memory".
  */
-import { selectFromMemoryGraph } from "../../context-selector/src/index.js";
+import { selectFromMemoryGraph, renderMemorySelection } from "../../context-selector/src/index.js";
 import { recordStageOutcome } from "../../storage/src/memory-graph.js";
 import { hasStageRecord, loadMemoryGraph, saveMemoryGraph } from "../../storage/src/memory-graph-store.js";
 
@@ -72,7 +72,7 @@ export function buildStageOutcomeInput(record: StageOutcomeRecord): Parameters<t
 export function formatMemoryContext(
   selections: Array<{ summary: string; sourceUri: string }>
 ): string[] {
-  return selections.map((selection) => `- ${selection.summary} (${selection.sourceUri})`);
+  return selections.map(renderMemorySelection);
 }
 
 export interface MemoryContextRequest {

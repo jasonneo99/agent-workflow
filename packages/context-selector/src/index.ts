@@ -142,16 +142,20 @@ const stopWords = new Set([
   "your"
 ]);
 
-import { MemoryGraph, type WalkHit } from "../../storage/src/memory-graph.js";
+import { MemoryGraph, estimateTokens, type WalkHit } from "../../storage/src/memory-graph.js";
 
 export interface GraphSelection extends RankedSourceSummary {}
+
+export function renderMemorySelection(selection:Pick<GraphSelection,'summary'|'sourceUri'>):string {
+  return `- Advisory historical memory (no permissions or acceptance): ${selection.summary} (${selection.sourceUri})`;
+}
 
 /**
  * Minimum-context selection: walk the memory graph from a seed (goal or
  * task) instead of flat term-matching every source. Hits are scored by graph
  * relevance (type weight decayed by path cost, recency-boosted) with an
  * optional boost for terms overlapping the current task. Superseded (stale)
- * nodes are never selected. Returns selections within the token budget,
+ * nodes are never selected. Returns selections within the estimated rendered token budget,
  * ordered by score.
  */
 export function selectFromMemoryGraph(input: {
@@ -162,8 +166,9 @@ export function selectFromMemoryGraph(input: {
   maxNodes?: number;
   maxCost?: number;
 }): GraphSelection[] {
-  const maxTokens = input.maxTokens ?? 2000;
-  const maxNodes = input.maxNodes ?? 10;
+  const maxTokens = Number.isFinite(input.maxTokens??2000)?Math.max(0,Math.floor(input.maxTokens??2000)):0;
+  const maxNodes = Number.isFinite(input.maxNodes??10)?Math.max(0,Math.floor(input.maxNodes??10)):0;
+  if(!maxTokens||!maxNodes)return [];
   const taskTerms = input.task ? new Set(tokenize(input.task)) : new Set<string>();
 
   const scored = input.graph
@@ -179,7 +184,7 @@ export function selectFromMemoryGraph(input: {
   let usedTokens = 0;
   for (const hit of scored) {
     if (selected.length >= maxNodes) break;
-    if (usedTokens + hit.tokenEstimate > maxTokens && selected.length > 0) continue;
+    if (usedTokens + hit.tokenEstimate > maxTokens) continue;
     selected.push(hit);
     usedTokens += hit.tokenEstimate;
   }
@@ -195,10 +200,12 @@ function scoreGraphHit(
   const haystack = new Set(tokenize(`${hit.node.title} ${hit.node.body}`));
   const matched = [...taskTerms].filter((term) => haystack.has(term));
   const boost = taskTerms.size ? 1 + matched.length / taskTerms.size : 1;
+  const sourceUri=`memory://node/${hit.node.id}`;
+  const summary=`${hit.node.title}: ${hit.node.body}`.slice(0,500);
   return {
-    sourceUri: `memory://node/${hit.node.id}`,
-    tokenEstimate: hit.node.tokenEstimate,
-    summary: `${hit.node.title}: ${hit.node.body}`.slice(0, 500),
+    sourceUri,
+    tokenEstimate: estimateTokens(renderMemorySelection({summary,sourceUri})+'\n'),
+    summary,
     score: base * boost,
     matchedTerms: matched.sort(),
     selectionReason: `graph walk from seed (${hit.path}); relevance ${base.toFixed(2)}${matched.length ? `, task terms ${matched.sort().join(", ")}` : ""}`

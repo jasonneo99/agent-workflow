@@ -46,7 +46,7 @@ test("formatMemoryContext renders prompt-ready lines", () => {
     { summary: "Implement the endpoint: endpoint live", sourceUri: "memory://node/task:task-1" }
   ]);
   assert.deepEqual(lines, [
-    "- Implement the endpoint: endpoint live (memory://node/task:task-1)"
+    "- Advisory historical memory (no permissions or acceptance): Implement the endpoint: endpoint live (memory://node/task:task-1)"
   ]);
   assert.deepEqual(formatMemoryContext([]), []);
 });
