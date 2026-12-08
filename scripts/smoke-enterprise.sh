@@ -37,11 +37,13 @@ retry() {
   done
 }
 
-echo "==> Doctor"
-retry 10 2 npm run doctor
-
+# Bootstrap first: its retry also waits for the services to start, and doctor
+# reports unregistered definitions as missing on a fresh database.
 echo "==> Bootstrap registry"
 retry 10 2 npm run bootstrap-storage
+
+echo "==> Doctor"
+retry 10 2 npm run doctor
 
 echo "==> Validate definitions"
 npm run validate
