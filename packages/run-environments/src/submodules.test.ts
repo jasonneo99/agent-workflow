@@ -23,7 +23,7 @@ async function fixture(){
  await fs.writeFile(path.join(canonicalRoot,'.gitignore'),'.agent-workflow/runtime/\n');
  await git(canonicalRoot,'-c','protocol.file.allow=always','submodule','add','-q',library,'vendor/lib');
  await git(path.join(canonicalRoot,'vendor/lib'),'checkout','-q',pin);
- await git(canonicalRoot,'config','-f','.gitmodules','submodule.vendor/lib.url','git@example.invalid:unreachable/lib.git');
+ await git(canonicalRoot,'config','-f','.gitmodules','submodule.vendor/lib.url','https://example.invalid/unreachable/lib.git');
  await git(canonicalRoot,'add','.');await git(canonicalRoot,'commit','-qm','Pin the library');
  const project=projectConfigSchema.parse({project:{name:'Submodule fixture'},execution:{environments:{default_profile:'test',profiles:{test:{kind:'native',platform:`${process.platform}/${process.arch==='x64'?'amd64':process.arch}`,source_paths:['tests','vendor'],readiness:[{argv:['git','--version']}],verification:[]}}}},actions:{allowed_commands:[ENVIRONMENT_COMMAND,'git --version']}});
  const prepare=async(runId:string)=>prepareRunWorkspace({canonicalRoot,runId,plans:[await planRunEnvironment({cwd:canonicalRoot,project,context:{runId}})],runtimeRoot:path.join(parent,'workspaces'),assertAuthority:async()=>{}});
