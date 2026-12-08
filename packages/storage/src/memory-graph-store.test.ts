@@ -3,10 +3,12 @@ import test from "node:test";
 import { MemoryGraph, recordStageOutcome } from "./memory-graph.js";
 import {databaseUrl,withClient} from './client.js';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {
   deleteMemoryGraph,
   hasStageRecord,
   loadMemoryGraph,
+  memoryGraphSnapshot,
   saveMemoryGraph
 } from "./memory-graph-store.js";
 
@@ -119,4 +121,45 @@ test('memory snapshots stay project scoped and deletion rollback retains nodes a
   await withClient(async client=>{await client.query(`drop trigger if exists ${trigger} on memory_nodes`);await client.query(`drop function if exists ${fn}()`);});
   await deleteMemoryGraph(project);await deleteMemoryGraph(other);
  }
+});
+
+test('legacy SQL cannot restore memory after project deletion',async()=>{
+ const project=`${PROJECT}-legacy`;
+ try{
+  await deleteMemoryGraph(project);
+  await assert.rejects(withClient(client=>client.query("insert into memory_nodes(project_id,node_id,node_type,title,body) values($1,'legacy','evidence','Legacy','Synthetic stale fact')",[project])),/memory write fence/iu);
+  assert.equal((await loadMemoryGraph(project)).size,0);
+  await assert.rejects(withClient(client=>client.query("insert into memory_edges(project_id,from_node,to_node,edge_type) values($1,'old','other','relates')",[project])),/memory write fence/iu);
+  const fresh=await loadMemoryGraph(project);assert.equal(memoryGraphSnapshot(fresh).generation,'1');assert.equal(Object.isFrozen(memoryGraphSnapshot(fresh)),true);
+  fresh.addNode({id:'fresh',type:'evidence',title:'Current',body:'Synthetic current fact'});await saveMemoryGraph(project,fresh);
+  await assert.rejects(withClient(client=>client.query("update memory_nodes set body='stale' where project_id=$1",[project])),/memory write fence/iu);
+  await assert.rejects(withClient(client=>client.query('delete from memory_nodes where project_id=$1',[project])),/memory write fence/iu);
+  for(const fence of [{projectId:project+'-foreign',generation:'1'},{projectId:project,generation:'0'}])await withClient(async client=>{await client.query('begin');try{
+   await client.query("select set_config('agentflow.memory_write_fence',$1,true)",[JSON.stringify(fence)]);
+   await assert.rejects(client.query("update memory_nodes set body='stale' where project_id=$1",[project]),/memory write fence/iu);
+  }finally{await client.query('rollback');}});
+  assert.equal((await loadMemoryGraph(project)).getNode('fresh')!.body,'Synthetic current fact');
+ }finally{await deleteMemoryGraph(project);}
+});
+
+test('deletion waits for an earlier legacy insert before removing its content',async()=>{
+ const project=`${PROJECT}-legacy-race`;let release!:()=>void,started!:(pid:number)=>void,failed!:(error:unknown)=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;}),ready=new Promise<number>((resolve,reject)=>{started=resolve;failed=reject;});
+ const writer=withClient(async client=>{await client.query('begin');try{
+  const pid=(await client.query('select pg_backend_pid() pid')).rows[0].pid;
+  await client.query("insert into memory_nodes(project_id,node_id,node_type,title,body) values($1,'legacy-race','evidence','Legacy','Synthetic in-flight fact')",[project]);
+  started(pid);await gate;await client.query('commit');
+ }catch(error){await client.query('rollback');throw error;}});
+ void writer.catch(failed);let deletion:Promise<void>|undefined;
+ try{
+  const pid=await ready;let completed=false;
+  deletion=deleteMemoryGraph(project).then(()=>{completed=true;});
+  let waiting=false;
+  for(let attempt=0;attempt<100&&!completed;attempt++){
+   waiting=await withClient(async client=>(await client.query('select exists(select 1 from pg_stat_activity where datname=current_database() and $1::int=any(pg_blocking_pids(pid))) blocked',[pid])).rows[0].blocked);
+   if(waiting)break;await delay(20);
+  }
+  assert.equal(completed,false,'Deletion must not pass an in-flight legacy write');assert.equal(waiting,true,'Database reports the delete blocked by the owned writer');
+  release();await writer;await deletion;assert.equal((await loadMemoryGraph(project)).size,0);
+ }finally{release();await Promise.allSettled([writer,...(deletion?[deletion]:[])]);await deleteMemoryGraph(project);}
 });

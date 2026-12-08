@@ -10,7 +10,7 @@ import {loadAgentRecords} from '../../agent-registry/src/loaders.js';
 import {projectConfigSchema,workflowSchema} from '../../agent-registry/src/schemas.js';
 import {canonicalJsonHash} from '../../policy-engine/src/index.js';
 import {MemoryGraph} from './memory-graph.js';
-import {saveMemoryGraph,loadMemoryGraph,deleteMemoryGraph} from './memory-graph-store.js';
+import {saveMemoryGraph,loadMemoryGraph,deleteMemoryGraph,memoryGraphSnapshot} from './memory-graph-store.js';
 import {selectFromMemoryGraph} from '../../context-selector/src/index.js';
 import {formatMemoryContext,buildMemoryContextForStage,projectGoalId} from '../../workflow-engine/src/memory-graph-wiring.js';
 import {issueStageAuthorityGrant,assertStageAuthority} from './guarded-autonomy.js';
@@ -53,9 +53,14 @@ test('memory corrections copy verified same-project source text and never transf
   assert.deepEqual(await buildMemoryContextForStage({projectId:root+'/foreign',stageGoal:'Synthetic endpoint state',taskLabel:'Synthetic',maxTokens:250}),[]);
   await assert.rejects(assertStageAuthority({grant:stageAuthorityGrantSchema.parse(loaded.getNode('old')!.metadata),mutation:true,expected:{projectId:root,runId:randomUUID(),stageId:'verify'}}),/scope|grant/iu);
   await deleteMemoryGraph(root);
-  await assert.rejects(correctMemoryFromReceipt(input),/target is unavailable/);
+  await assert.rejects(correctMemoryFromReceipt(input),/deletion boundary/);
   assert.equal((await loadMemoryGraph(root)).size,0,'Replaying a correction cannot restore deleted memory');
+  const fresh=await loadMemoryGraph(root),version=memoryGraphSnapshot(fresh);
+  fresh.addNode({id:'old',type:'result',title:'New observation',body:'Synthetic current observation'});await saveMemoryGraph(root,fresh);
+  await assert.rejects(correctMemoryFromReceipt(input),/deletion boundary/);
+  const currentInput={...input,expectedMemoryGeneration:version.generation};
+  const current=await correctMemoryFromReceipt(currentInput);assert.notEqual(current.nodeId,corrected.nodeId);assert.equal(current.idempotent,false);
   await withClient(client=>client.query("update action_receipts set metadata=jsonb_set(metadata,'{fact}',to_jsonb('tampered synthetic source'::text)) where run_id=$1 and receipt_hash=$2",[run.runId,receiptHash]));
-  await assert.rejects(correctMemoryFromReceipt(input),/receipt chain is invalid/);
+  await assert.rejects(correctMemoryFromReceipt(currentInput),/receipt chain is invalid/);
  }finally{if(memoryEnabled===undefined)delete process.env.AGENTFLOW_MEMORY_GRAPH;else process.env.AGENTFLOW_MEMORY_GRAPH=memoryEnabled;await deleteMemoryGraph(root);await deleteMemoryGraph(root+'/foreign');await fs.rm(root,{recursive:true,force:true});}
 });

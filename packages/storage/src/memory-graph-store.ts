@@ -5,11 +5,23 @@
  * transaction; walks run in memory via MemoryGraph.
  */
 import { withClient } from "./client.js";
+import type {Client} from 'pg';
 import { MemoryGraph, type MemoryEdge, type MemoryNode, type MemoryNodeType, type MemoryEdgeType } from "./memory-graph.js";
 
 const NODE_TYPES: MemoryNodeType[] = ["goal", "task", "evidence", "artifact", "decision", "action", "result"];
 const EDGE_TYPES: MemoryEdgeType[] = ["decomposes", "supports", "produces", "decided_by", "executes", "leads_to", "supersedes", "relates"];
 const snapshots = new WeakMap<MemoryGraph, {projectId:string;generation:string}>();
+
+export function memoryGraphSnapshot(graph:MemoryGraph):Readonly<{projectId:string;generation:string}> {
+  const snapshot=snapshots.get(graph);
+  if(!snapshot)throw new Error('Load or save the project memory graph before using its snapshot version');
+  return Object.freeze({...snapshot});
+}
+
+/** A deletion-generation fence, never an authorization grant. */
+export async function setMemoryWriteFence(client:Pick<Client,'query'>,projectId:string,generation:string):Promise<void> {
+  await client.query("select set_config('agentflow.memory_write_fence',$1,true)",[JSON.stringify({projectId,generation})]);
+}
 
 function assertNodeType(value: string): MemoryNodeType {
   if ((NODE_TYPES as string[]).includes(value)) return value as MemoryNodeType;
@@ -32,6 +44,7 @@ export async function saveMemoryGraph(projectId: string, graph: MemoryGraph): Pr
       await client.query('insert into memory_graph_epochs(project_id) values($1) on conflict(project_id) do nothing',[projectId]);
       const generation=String((await client.query('select generation::text from memory_graph_epochs where project_id=$1 for update',[projectId])).rows[0].generation);
       if(generation!==(snapshot?.generation??'0'))throw new Error('Stale memory snapshot crosses a deletion boundary; reload before writing.');
+      await setMemoryWriteFence(client,projectId,generation);
       let nodes = 0;
       for (const node of data.nodes) {
         await client.query(
@@ -124,7 +137,8 @@ export async function deleteMemoryGraph(projectId: string): Promise<void> {
   await withClient(async (client) => {
     await client.query('begin');
     try {
-    await client.query('insert into memory_graph_epochs(project_id,generation) values($1,1) on conflict(project_id) do update set generation=memory_graph_epochs.generation+1',[projectId]);
+    const generation=String((await client.query('insert into memory_graph_epochs(project_id,generation) values($1,1) on conflict(project_id) do update set generation=memory_graph_epochs.generation+1 returning generation::text',[projectId])).rows[0].generation);
+    await setMemoryWriteFence(client,projectId,generation);
     await client.query("delete from memory_edges where project_id = $1", [projectId]);
     await client.query("delete from memory_nodes where project_id = $1", [projectId]);
     await client.query('commit');

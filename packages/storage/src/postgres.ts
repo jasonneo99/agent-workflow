@@ -481,6 +481,33 @@ export async function migrateStorage(): Promise<void> {
     await client.query(`CREATE INDEX IF NOT EXISTS memory_nodes_project_type_idx ON memory_nodes(project_id, node_type, created_at)`);
     await client.query(`CREATE INDEX IF NOT EXISTS memory_edges_project_from_idx ON memory_edges(project_id, from_node)`);
     await client.query(`CREATE INDEX IF NOT EXISTS memory_edges_project_to_idx ON memory_edges(project_id, to_node)`);
+    await client.query(`CREATE OR REPLACE FUNCTION agentflow_memory_write_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE memory_project text; memory_generation bigint; supplied jsonb;
+      BEGIN
+        IF TG_OP='UPDATE' THEN
+          IF OLD.project_id IS DISTINCT FROM NEW.project_id THEN RAISE EXCEPTION 'memory write fence forbids project reassignment'; END IF;
+        END IF;
+        IF TG_OP='DELETE' THEN memory_project=OLD.project_id; ELSE memory_project=NEW.project_id; END IF;
+        INSERT INTO memory_graph_epochs(project_id) VALUES(memory_project) ON CONFLICT(project_id) DO NOTHING;
+        SELECT e.generation INTO memory_generation FROM memory_graph_epochs e WHERE e.project_id=memory_project FOR SHARE;
+        IF memory_generation IS NULL THEN RAISE EXCEPTION 'memory write fence state unavailable'; END IF;
+        IF memory_generation>0 THEN
+          BEGIN supplied=nullif(current_setting('agentflow.memory_write_fence',true),'')::jsonb;
+          EXCEPTION WHEN invalid_text_representation THEN RAISE EXCEPTION 'memory write fence is invalid'; END;
+          IF supplied IS NULL OR supplied->>'projectId' IS DISTINCT FROM memory_project OR supplied->>'generation' IS DISTINCT FROM memory_generation::text THEN
+            RAISE EXCEPTION 'memory write fence missing or stale after deletion';
+          END IF;
+        END IF;
+        IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+      END $$`);
+    await client.query(`DO $$ BEGIN
+      IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='agentflow_memory_write_fence' AND tgrelid='memory_nodes'::regclass) THEN
+        CREATE TRIGGER agentflow_memory_write_fence BEFORE INSERT OR UPDATE OR DELETE ON memory_nodes FOR EACH ROW EXECUTE FUNCTION agentflow_memory_write_fence();
+      END IF;
+      IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='agentflow_memory_write_fence' AND tgrelid='memory_edges'::regclass) THEN
+        CREATE TRIGGER agentflow_memory_write_fence BEFORE INSERT OR UPDATE OR DELETE ON memory_edges FOR EACH ROW EXECUTE FUNCTION agentflow_memory_write_fence();
+      END IF;
+    END $$`);
     await client.query(`
       CREATE TABLE IF NOT EXISTS performance_baselines (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
