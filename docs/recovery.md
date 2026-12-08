@@ -1,5 +1,13 @@
 # Backup And Recovery
 
+Suspended file-write proposals remain in the same task's canonical continuation
+checkpoint until approval is resolved. Approval execution may recover those
+bytes without a completed stage output or another model call. Recovery requires
+the exact run, task, approval-wait/action binding, target, mode and payload hash;
+patches also retain their approved preimage hash. The existing role, execution
+claim, current policy and project-root checks still govern the effect. A
+checkpoint supplies proposal data and never acts as consent or task completion.
+
 Agent Workflow is local-first. Backup and recovery should protect the local
 enterprise services and project-local `.agent-workflow/` files without moving
 private project data into the open source package.

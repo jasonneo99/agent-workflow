@@ -20,6 +20,7 @@ import { assertCommandAllowed, executeAllowedCommand } from "../../../../package
 import { executeAllowedFileMutation, summarizeFileMutation } from "../../../../packages/local-tools/src/file-patcher.js";
 import {assertFilePathAllowed} from '../../../../packages/local-tools/src/file-writer.js';
 import { selectApprovedFileMutation } from "../../../../packages/local-tools/src/approved-file-mutation.js";
+import { selectSuspendedFileProposal } from "./suspended-file-proposal.js";
 import { providerFromEnv } from "../../../../packages/model-providers/src/index.js";
 import { evaluateAgentAutonomy, resolveExecutionPolicy } from "../../../../packages/policy-engine/src/index.js";
 import { indexProjectFiles } from "../../../../packages/project-indexer/src/index.js";
@@ -1282,7 +1283,13 @@ export async function loadApprovedFileWrite(approval: NonNullable<Awaited<Return
   const artifacts = await listArtifacts({ runId: approval.runId, kind: "stage_output" });
   const source = artifacts.find((artifact) => artifact.taskId === approval.taskId);
   const writes = Array.isArray(source?.content.requestedFileWrites) ? source.content.requestedFileWrites : [];
-  return selectApprovedFileMutation(approval.target, approval.payload, writes);
+  try { return selectApprovedFileMutation(approval.target, approval.payload, writes); }
+  catch {
+    // An unfinished stage holds its proposal in a fenced continuation, not a
+    // completed output. Never rerun inference merely to recover approved bytes.
+    return selectSuspendedFileProposal(approval,
+      await getArtifactByUri(`db://workflow_tasks/${approval.taskId}/continuation`));
+  }
 }
 
 export async function loadContextRoutingPolicy(ctx: CliContext, projectDir?: string): Promise<ContextRoutingPolicy> {
