@@ -1,12 +1,13 @@
 import fs from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { packageProvenanceViolations, scanBoundaryFile } from "./open-source-boundary-rules.mjs";
 import { scanRuntimeArchive } from './open-source-boundary-archive.mjs';
+import { listBoundaryFiles } from "./open-source-boundary-files.mjs";
 
 const root = process.cwd();
-const trackedFiles = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
-  .split("\0")
-  .filter(Boolean);
+const listing = listBoundaryFiles(root);
+const trackedFiles = listing.files;
+if (listing.source === "walk") console.log("Open-source boundary: not inside a git checkout; scanning a file walk that honours .gitignore instead of git ls-files.");
 const violations = [];
 
 for (const file of trackedFiles) {
