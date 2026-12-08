@@ -465,6 +465,7 @@ export type DashboardTuningOverlayStatus = {
 };
 
 export type DashboardWorkflowGraphReport = WorkflowGraphReport & {
+  resultEvidence?: import("../dashboard/graph-result-evidence.js").GraphResultEvidence[];
   workOwnership?: import("../dashboard/graph-work-ownership.js").GraphWorkOwnership;
   pendingApprovalCounts?: import("../dashboard/graph-approvals.js").GraphPendingApprovalCount[];
   handoffPackets: Awaited<ReturnType<typeof listWorkflowHandoffs>>;

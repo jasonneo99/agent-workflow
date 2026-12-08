@@ -1,6 +1,7 @@
 import {inspectRuntimeSupervision, type RuntimeSupervision} from '../dashboard/runtime-supervision.js';
 import { loadGraphPendingApprovals } from "../dashboard/graph-approvals.js";
 import { loadGraphWorkOwnership } from "../dashboard/graph-work-ownership.js";
+import { loadGraphResultEvidence } from "../dashboard/graph-result-evidence.js";
 import { countActionApprovals } from "../../../../packages/storage/src/action-approvals.js";
 import { renderTrainingProposalsHtml, loadTrainingProposalEvaluationViews, renderCandidateComparisonsHtml, renderLearningDashboardHtml, loadAgentImprovementPendingSummary, renderFeedbackBulkReviewHtml, renderFeedbackInboxHtml, writeLearningSettings } from "../dashboard/pages/learning/view.js";
 import { renderWorkflowGraphDashboardHtml, normalizeDashboardGraphPreset, listDashboardGraphHandoffExports, isFocusedStageVerificationRun, isFocusedStageFixRun, dashboardWorkflowGraphRunFromStorage, dashboardRunMatchesStatus, renderDashboardGraphHandoffView, loadDashboardGraphHandoffView } from "../dashboard/pages/workflow-graph/view.js";
@@ -4017,9 +4018,9 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     }
 
     if (requestUrl.pathname === "/workflow-graph") {
-      const report = await loadDashboardWorkflowGraph(requestUrl.searchParams);
+      const report = await loadDashboardWorkflowGraph(requestUrl.searchParams, requestUrl.searchParams.get("checkAcceptance") === "1");
       const workflows = await loadWorkflows(ctx.rootDir);
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       response.end(renderWorkflowGraphDashboardHtml(report, workflows, requestUrl.searchParams));
       return;
     }
@@ -5315,7 +5316,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     };
   }
 
-  async function loadDashboardWorkflowGraph(params: URLSearchParams): Promise<DashboardWorkflowGraphReport> {
+  async function loadDashboardWorkflowGraph(params: URLSearchParams, checkAcceptance = false): Promise<DashboardWorkflowGraphReport> {
     const projectDir = path.resolve(process.cwd(), params.get("project")?.trim() || process.env.AGENTFLOW_DASHBOARD_PROJECT || "templates/project");
     const workflows = await loadWorkflows(ctx.rootDir);
     const workflowId = params.get("workflow")?.trim() || workflows.find((workflow) => workflow.triggers.manual)?.id || workflows[0]?.id;
@@ -5398,7 +5399,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     }
     const pendingApprovalCounts = await loadGraphPendingApprovals(runs.map(run => run.id), countActionApprovals);
     const workOwnership = await loadGraphWorkOwnership(projectDir);
-    return { ...report, workOwnership, pendingApprovalCounts, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
+    const resultEvidence = await loadGraphResultEvidence(runs.map(run=>run.id),checkAcceptance);
+    return { ...report, resultEvidence, workOwnership, pendingApprovalCounts, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
   }
 
   async function loadDockerMonitorStatus(): Promise<RuntimeMonitorReport["docker"]> {

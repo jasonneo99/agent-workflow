@@ -9,6 +9,7 @@ import {appendActionReceipt} from './receipt-writer.js';
 import {acceptanceDigest} from './acceptance.js';
 import {captureRepairRevisionManifest,repairRevisionManifestHash,repairRevisionRequirementsDigest} from './repaired-revision.js';
 import {verifyIndependentAcceptanceReviewOnClient} from './independent-acceptance-review.js';
+import {checkGraphResultEvidenceOnClient} from '../../../apps/cli/src/dashboard/graph-result-evidence.js';
 
 test('real PostgreSQL independent review verifies fresh four-gate evidence and preserves failed original',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'independent-review-proof-')));
@@ -62,10 +63,12 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
    await appendActionReceipt(c,{runId:reviewRunId,agentId:'security-reviewer',actionType:'stage_completed',target:taskId,summary:'Synthetic independently reviewed full original requirements',metadata:JSON.stringify(output)});
    const input={sourceRunId,reviewRunId,authorizationArtifactUri:uri,claimId,claimFence:'1',requireLiveClaim:true};
    assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),true);
+   const graphEvidence=await checkGraphResultEvidenceOnClient(c,[sourceRunId]);
+   assert.equal(graphEvidence[0].state,'verified');assert.equal(graphEvidence[0].reviewRunId,reviewRunId);
    await c.query('savepoint missing_gate');await c.query("update artifacts set content=jsonb_set(content,'{acceptanceContract,deliverables,0,receipts,supervision}','[]') where run_id=$1 and kind='stage_output'",[reviewRunId]);assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint missing_gate');
    await c.query('savepoint broken_chain');await c.query("update action_receipts set summary='tampered' where run_id=$1",[reviewRunId]);assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint broken_chain');
    await c.query('savepoint expired');await c.query("update work_intents set expires_at=clock_timestamp()-interval '1 second'");assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint expired');
-   await fs.writeFile(path.join(root,'source.ts'),'unreceipted drift');assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await fs.writeFile(path.join(root,'source.ts'),'export const synthetic = true;\n');
+   await fs.writeFile(path.join(root,'source.ts'),'unreceipted drift');assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);assert.equal((await checkGraphResultEvidenceOnClient(c,[sourceRunId]))[0].state,'unverified');await fs.writeFile(path.join(root,'source.ts'),'export const synthetic = true;\n');
    await c.query('savepoint new_failure');await c.query("insert into artifacts(run_id,task_id,kind,uri,content) values($1,$2,'command_output',$3,$4)",[reviewRunId,taskId,commandUri+'/newer',JSON.stringify({...command,exitCode:1})]);
    assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint new_failure');
    await c.query('savepoint pending');await c.query("insert into action_approvals values($1,$2,'pending')",[randomUUID(),sourceRunId]);assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint pending');

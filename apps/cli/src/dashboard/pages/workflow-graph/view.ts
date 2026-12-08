@@ -628,6 +628,7 @@ export function renderWorkflowGraphDashboardHtml(report: DashboardWorkflowGraphR
     ${visual}
     ${renderGraphPendingApprovalsHtml(report)}
     ${renderGraphWorkOwnershipHtml(report.workOwnership)}
+    ${renderGraphResultEvidenceHtml(report, params)}
     ${renderRecentGraphExportsHtml(report.recentGraphExports, projectValue)}
     ${renderFocusedStageRunsHtml(report, projectValue, clearStageHref)}
     <section class="panel"><h2>Stage Matrix</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Stage</th><th>Agent</th><th>Pattern</th><th>Subagents</th><th>Tokens</th><th>Approval</th><th>Policy</th></tr></thead><tbody>${stageRows}</tbody></table></div></section>
@@ -650,6 +651,19 @@ export function renderGraphWorkOwnershipHtml(ownership: DashboardWorkflowGraphRe
     : '<p>No conflicts among the registered active intents.</p>';
   const rows = ownership.owners.map(owner=>`<tr><td>${escapeHtml(owner.owner)}</td><td>${owner.fileScopes.length ? owner.fileScopes.map(scope=>`<code>${escapeHtml(scope)}</code>`).join("<br>") : "Whole project"}</td><td>${escapeHtml(owner.expiresAt)}</td></tr>`).join("");
   return `${heading}${conflicts}${rows ? `<div class="table-wrap"><table><thead><tr><th>Owner</th><th>Declared file scopes</th><th>Expires</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p>No registered active work intents.</p>'}</section>`;
+}
+
+export function renderGraphResultEvidenceHtml(report: Pick<DashboardWorkflowGraphReport,"runs"|"resultEvidence">, params:URLSearchParams): string {
+  if (!report.runs.length) return "";
+  const query = new URLSearchParams(params);
+  query.set("checkAcceptance","1");
+  const evidence = new Map(report.resultEvidence?.map(row=>[row.runId,row]));
+  const rows = report.runs.map(run=>{
+    const item = evidence.get(run.id);
+    const label = item?.state === "verified" ? "Independent acceptance verified" : item?.state === "unavailable" ? "Check unavailable" : "Unverified";
+    return `<tr><td><a href="/run?id=${encodeURIComponent(run.id)}">${escapeHtml(run.id)}</a></td><td>${escapeHtml(run.status)}</td><td>${label}${item?.checkedAt ? `<br><span class="muted">Checked ${escapeHtml(item.checkedAt)}</span>` : ""}${item?.reviewRunId ? `<br><a href="/run?id=${encodeURIComponent(item.reviewRunId)}">Review record</a>` : ""}</td></tr>`;
+  }).join("");
+  return `<section class="panel"><h2>Result acceptance evidence</h2><p class="muted">Run completion and handoff acknowledgment do not establish deliverable acceptance. This check revalidates independent review evidence against its original requirements and current scoped source. It does not establish installed product acceptance or grant approval.</p><p><a href="/workflow-graph?${escapeHtml(query.toString())}">Check independent acceptance evidence</a></p><p class="muted">Checks up to five recent completed review records for displayed runs on request. Unchecked, missing, or invalid evidence remains unverified. Results describe the recorded check time; later changes require another check.</p><div class="table-wrap"><table><thead><tr><th>Run</th><th>Run status</th><th>Acceptance evidence</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 export function renderWorkflowMindMapHtml(report: WorkflowGraphReport, stages: WorkflowGraphReport["stages"]): string {
@@ -1042,6 +1056,7 @@ export function renderWorkflowNetworkHtml(report: DashboardWorkflowGraphReport, 
         apiUrl.searchParams.delete('view');
         apiUrl.searchParams.delete('orientation');
         apiUrl.searchParams.delete('capture');
+        apiUrl.searchParams.delete('checkAcceptance');
         let pollTimer = 0;
         let paused = false;
         let pollInFlight = false;
