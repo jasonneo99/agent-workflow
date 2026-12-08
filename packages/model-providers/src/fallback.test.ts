@@ -1,4 +1,5 @@
 import test from "node:test";
+import { APIConnectionTimeoutError, APIUserAbortError } from "openai";
 import assert from "node:assert/strict";
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -195,4 +196,21 @@ test("oversized stage input fails before any provider call", async () => {
   } finally {
     if (previous === undefined) delete process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS; else process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS = previous;
   }
+});
+
+
+test("typed SDK request timeouts retain bounded outage policy without exposing error bodies", async () => {
+  resetProviderFallbackCircuits();
+  const timeout = new APIConnectionTimeoutError({ message: "private-response-sentinel token=synthetic-key" });
+  const classified = classifyProviderFailure(timeout);
+  assert.equal(classified.kind, "provider_outage");
+  assert.doesNotMatch(classified.message, /private-response|synthetic-key/);
+  assert.notEqual(classifyProviderFailure(new APIUserAbortError()).kind, "provider_outage", "Caller abort is not a provider outage");
+  let calls = 0;
+  await assert.rejects(executeWithProviderFallback({ providerId: "synthetic", stageInput,
+    providerFactory: () => ({ id: "synthetic", async executeStage() { calls += 1; throw timeout; } }),
+    policy: policy({}, { maxRetries: 1 }), circuitStatePath: null, delay: async () => undefined
+  }), (error: unknown) => error instanceof ProviderExecutionError && error.kind === "provider_outage" && error.attempts.length === 2);
+  assert.equal(calls, 2);
+  resetProviderFallbackCircuits();
 });

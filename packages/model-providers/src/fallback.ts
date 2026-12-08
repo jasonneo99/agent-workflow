@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { APIConnectionTimeoutError } from "openai";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProvider, StageExecutionInput, StageExecutionOutput } from "./types.js";
@@ -45,6 +46,7 @@ export function classifyProviderFailure(error: unknown): ProviderExecutionError 
     const detail = codexDiagnostic.stderrExcerpt ? ` Detail: ${codexDiagnostic.stderrExcerpt.slice(0, 500)}` : "";
     return new ProviderExecutionError(kind, `Codex CLI ${codexDiagnostic.category.replaceAll("_", " ")}${exitInfo} (diagnostic ${codexDiagnostic.digest.slice(0, 12)}).${detail}`, status, code);
   }
+  if (error instanceof APIConnectionTimeoutError) return new ProviderExecutionError("provider_outage", "Provider request timed out.", status, code);
   if (status === 401 || status === 403 || /invalid[_ -]?api[_ -]?key|unauthorized|authentication|credential/.test(label)) return new ProviderExecutionError("authentication", "Provider authentication failed.", status, code);
   if (status === 402 || /billing_not_configured|billing verification failed|insufficient_quota|billing[_ -]?hard[_ -]?limit|credit balance|exceeded.*quota|quota.*exhaust/.test(label)) return new ProviderExecutionError("account_quota", "Provider billing is not configured or account quota is exhausted.", status, code);
   if (status === 429 || /rate[_ -]?limit|too many requests|throttl/.test(label)) return new ProviderExecutionError("rate_limited", "Provider rate limit was reached.", status, code);
