@@ -108,6 +108,16 @@ set `CODEX_CLI_AUTH_MODE=access-token` after configuring a trusted Codex access
 token; `any` is available only when the deployment intentionally accepts either
 Codex authentication method.
 
+Governed project commands have a separate environment boundary. They receive an
+explicit list of platform essentials, the developer tool path and Python cache
+controls. Worker database URLs, provider keys, cloud sessions, SSH agent sockets,
+proxy settings, Node injection options and unknown variables are not inherited.
+Project-specific test configuration must come from its reviewed project setup or
+declared execution environment rather than the controller's credentials. This
+restriction does not isolate the filesystem: the existing user home, saved CLI
+logins and project configuration files require separate access controls. It does
+not create, copy, rotate or shorten the lifetime of any account credential.
+
 These controls do not make a read-only sandbox a process-lifecycle guarantee
 or establish qualification on every operating system. CLI compatibility,
 native tool denial, cancellation, and governed workflow delivery require

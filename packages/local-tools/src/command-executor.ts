@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { projectCommandEnvironment } from "./project-command-environment.js";
 import path from "node:path";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -335,17 +336,8 @@ export function commandSerializationResource(commandLine: string, cwd: string): 
 }
 
 function createProjectCommandEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = projectCommandEnvironment();
   env.PATH = withDeveloperToolPath(env.PATH);
-
-  // Agent Workflow uses DATABASE_URL for its own storage database. Project
-  // commands should resolve their database config from the project cwd instead
-  // of inheriting the workflow runtime connection string.
-  delete env.DATABASE_URL;
-  // A workflow test command is a new collection, not a child of the runner's
-  // own Node test harness. Inheriting this silently skips nested collections.
-  delete env.NODE_TEST_CONTEXT;
-
   return env;
 }
 
