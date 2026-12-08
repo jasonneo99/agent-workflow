@@ -220,7 +220,10 @@ export async function admitManagedGitCommand(input:{commandLine:string;cwd:strin
   if(scope.length&&argv[1]==='hash-object')throw Error('Prepared Git hash-object does not accept -C.');
   if(scope.length&&argv[1]==='diff-tree')throw Error('Prepared Git observations admit diff-tree only in its reviewed form, without -C.');
   const hashObservation=argv[1]==='hash-object';
-  const managedGitRead=hashObservation||['status','diff','show','log','rev-parse','ls-files','ls-tree','cat-file','check-attr','check-ignore','for-each-ref','describe','merge-base','version'].includes(argv[1]??'')||isPreparedDiffTreeObservation(argv);
+  // `git grep` searches tracked content; `git submodule status` reports pins. Every other submodule subcommand writes.
+  const grepObservation=argv[1]==='grep',submoduleStatus=argv[1]==='submodule'&&argv[2]==='status';
+  const managedGitRead=hashObservation||grepObservation||submoduleStatus||['status','diff','show','log','rev-parse','ls-files','ls-tree','cat-file','check-attr','check-ignore','for-each-ref','describe','merge-base','version'].includes(argv[1]??'')||isPreparedDiffTreeObservation(argv);
+  if(grepObservation&&argv.slice(2).some(argument=>/^(?:--open-files-in-pager|--ext-grep|--file|-f)(?:=|$)/u.test(argument)||/^-[^-]*[Of]/u.test(argument)))throw Error('Prepared Git grep cannot open files in a pager or editor or read patterns from a file.');
   if(!managedGitRead)throw Error('Source-control mutations are owned by the prepared runtime, not model-requested commands.');
   if(argv.some(argument=>/^(?:--no-index|--ext-diff|--textconv|--filters|--output)(?:=|$)/u.test(argument)||argument.startsWith('../')||argument.includes('/../')||(path.isAbsolute(argument)&&!path.resolve(argument).startsWith(path.resolve(input.cwd)+path.sep))))throw Error('Prepared Git observations cannot escape the owning checkout or invoke external tools.');
   if(hashObservation) {

@@ -42,3 +42,16 @@ test('git -C never admits a write or an option-smuggled subcommand', async t=>{
   await assert.rejects(admit('git -C . diff-tree --no-commit-id --name-status -r HEAD'),/diff-tree only in its reviewed form/u);
   await assert.rejects(admit('git -C vendor/lib diff --output=/tmp/x'),/cannot escape the owning checkout or invoke external tools/u);
 });
+
+test('git grep and git submodule status are admitted as reads; pager, pattern-file and other submodule forms are refused', async t=>{
+  const {admit}=await checkout(t);
+  assert.deepEqual(await admit('git grep -n -e needle -- vendor'),{managedGitRead:true,executionArgv:['git','grep','-n','-e','needle','--','vendor']});
+  assert.deepEqual(await admit('git -C vendor/lib grep -n needle'),{managedGitRead:true,executionArgv:['git','-C','vendor/lib','grep','-n','needle']});
+  assert.deepEqual(await admit('git submodule status vendor/lib'),{managedGitRead:true,executionArgv:['git','submodule','status','vendor/lib']});
+  for(const commandLine of ['git grep -O needle','git grep -nOvim needle','git grep --open-files-in-pager=vim needle','git grep -f patterns.txt','git grep --file=patterns.txt'])
+    await assert.rejects(admit(commandLine),/pager or editor or read patterns from a file/u,commandLine);
+  for(const commandLine of ['git grep --textconv needle','git grep --no-index needle','git grep needle ../outside'])
+    await assert.rejects(admit(commandLine),/cannot escape the owning checkout or invoke external tools/u,commandLine);
+  for(const commandLine of ['git submodule update --init','git submodule foreach ls','git submodule sync','git submodule'])
+    await assert.rejects(admit(commandLine),/Source-control mutations are owned by the prepared runtime/u,commandLine);
+});
