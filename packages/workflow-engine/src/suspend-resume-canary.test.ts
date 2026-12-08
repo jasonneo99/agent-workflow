@@ -15,8 +15,13 @@ test("canary defaults to shadow and has an explicit rollback switch", () => {
 });
 
 test("independent acceptance refuses authority until every gate passes", () => {
-  const baseline = { realExecutorPassed: true, approvalPassed: true, rejectionPassed: true, restartResumePassed: true, rollbackPassed: true, receiptChainPassed: true };
+  const baseline = { realExecutorPassed: true, approvalPassed: true, rejectionPassed: true, restartResumePassed: true, overnightApprovalSoakPassed: true, rollbackPassed: true, receiptChainPassed: true };
   assert.deepEqual(evaluateSuspendResumeAcceptance(baseline), { accepted: true, schedulingMode: "authoritative-eligible", missing: [] });
+  for (const overnightApprovalSoakPassed of [undefined, false]) {
+    assert.deepEqual(evaluateSuspendResumeAcceptance({ ...baseline, overnightApprovalSoakPassed }), {
+      accepted: false, schedulingMode: "shadow", missing: ["overnight approval soak"]
+    });
+  }
   assert.deepEqual(evaluateSuspendResumeAcceptance({ ...baseline, rollbackPassed: false }), {
     accepted: false, schedulingMode: "shadow", missing: ["rollback to existing executor"]
   });

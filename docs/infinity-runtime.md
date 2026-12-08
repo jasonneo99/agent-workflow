@@ -209,3 +209,11 @@ approval soak, and explicit rollback evidence. The live schema, fresh-database
 bootstrap, restart recovery, competing-lease fencing, and approval trigger have
 been validated locally. Activation remains shadow-only until the soak and
 rollback gates are satisfied. Live self-repair remains paused.
+
+The advisory acceptance evaluator also requires explicit overnight approval-soak
+evidence. Historical evidence without that field remains shadow-only. A passing
+report is eligibility evidence, not an approval or automatic promotion. An
+isolated approval soak must retain its frozen runtime, actual elapsed wall-clock
+coverage, process-restart observations, approval and rejection outcomes, duplicate
+event checks, receipt-chain verification, rollback observations and cleanup proof.
+A short diagnostic run does not substitute for overnight coverage.

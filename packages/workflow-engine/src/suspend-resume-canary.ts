@@ -5,6 +5,8 @@ export interface SuspendResumeAcceptanceEvidence {
   approvalPassed: boolean;
   rejectionPassed: boolean;
   restartResumePassed: boolean;
+  /** Missing historical evidence fails closed; this flag is not a promotion grant. */
+  overnightApprovalSoakPassed?: boolean;
   rollbackPassed: boolean;
   receiptChainPassed: boolean;
 }
@@ -29,6 +31,7 @@ export function evaluateSuspendResumeAcceptance(evidence: SuspendResumeAcceptanc
     ["approvalPassed", "approval continuation"],
     ["rejectionPassed", "rejection continuation"],
     ["restartResumePassed", "restart while suspended"],
+    ["overnightApprovalSoakPassed", "overnight approval soak"],
     ["rollbackPassed", "rollback to existing executor"],
     ["receiptChainPassed", "receipt-chain verification"]
   ];
