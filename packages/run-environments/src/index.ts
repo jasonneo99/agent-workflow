@@ -153,7 +153,8 @@ async function snapshot(root: string, profile: EnvironmentProfile, project: Proj
   };
   for (const relative of [...new Set([...profile.source_paths, ...profile.dependency_paths,...profile.fixture_paths??[]])]) await walk(relative, true);
   if (!files.size) throw Error("Environment source snapshot is empty.");
-  return { files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), excluded: excluded.sort() };
+  // A path excluded by extension under a directory but listed explicitly is kept, not excluded.
+  return { files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), excluded: excluded.filter(file => !files.has(file)).sort() };
 }
 
 async function resolvePlan(input: { cwd: string; project: ProjectConfig; context: EnvironmentContext; commandLine?: string }) {

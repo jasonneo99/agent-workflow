@@ -185,6 +185,12 @@ environment evidence as `excludedSourceFiles`. A container profile refuses to
 prepare when the excluded files include a TypeScript declaration (`.d.ts`,
 `.d.mts`, `.d.cts`) or a code module that kept code imports by a relative path;
 the message names the extension to add.
+It also refuses when a kept test file (under `tests/`, `test/` or
+`__tests__/`, or named `test_*`, `*_test.*`, `*.test.*` or `*.spec.*`) quotes
+the exact project-relative path of an excluded file, such as an extensionless
+script a test opens; the message names the file, the test that loads it, and
+the fix (list the path in `source_paths`, or add its extension). A path listed
+explicitly in `source_paths` is kept and no longer reported as excluded.
 
 Run workspaces check out each Git submodule at the commit the source tree
 pins, cloning only from the canonical checkout's local copy (no network fetch,
