@@ -48,8 +48,10 @@ AGENTFLOW_RELEASE_SIGNER=release@example.com \
 
 `release:prepare` defaults to a patch bump. It updates package metadata, refreshes the bundle manifest, signs the bundle, and runs validation.
 
-To additionally prepare a signed payload from npm's actual package inventory,
-pass `--stage-dir /tmp/agentflow-reviewed-stage`. The directory must not already
+Release preparation always creates a signed payload from npm's actual package
+inventory and packs its exact archive with lifecycle scripts disabled. Use
+`--stage-dir /tmp/agentflow-reviewed-stage` to choose the output location;
+otherwise a unique temporary location is reported. The directory must not already
 exist and must be outside the checkout. Staging runs after the existing checks,
 with npm lifecycle scripts disabled for inventory collection. It copies only
 selected regular files, adds the matching dependency record, and signs an
@@ -59,9 +61,21 @@ payload inputs.
 The same operation is available as `agentflow bundle-stage --out <directory>
 --private-key <file> --signer <id>`. Its result remains `valid-untrusted` until
 the signer is independently trusted; staging neither installs nor publishes
-the package and does not transfer execution authority. The existing publish
-workflow still requires separate adoption of the reviewed staged artifact;
-this option does not change what that workflow publishes.
+the package and does not transfer execution authority. After reviewing the
+archive, attach it to the matching `vX.Y.Z` GitHub release. Dispatch **Publish
+Package** with that release tag. CI downloads only that repository's release
+asset, checks the full payload signature against the signer pinned in the
+reviewed default-branch checkout, and compares every payload file to that source,
+fresh build and dependency lock. Definitions-only signatures cannot publish.
+CI publishes the same verified archive with lifecycle scripts disabled and npm
+provenance enabled. It never signs again or requires a new CI signing credential.
+Uploading an asset, tagging, dispatching and publication remain separate
+maintainer actions under the existing protected publishing environment.
+Publishing runs only from the repository's default branch. The release tag
+selects an asset, never the verifier or its trust pin. If the branch changed
+since preparation, regenerate and review the archive rather than bypassing the
+source comparison. Rotating or removing the current signer pin prevents older
+keys from satisfying this publishing path.
 The command reports whether a signing key is configured, but it does not print
 the local signing-key path.
 

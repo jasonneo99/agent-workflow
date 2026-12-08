@@ -2,6 +2,11 @@ name: Publish Package
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed release tag containing the signed staged npm archive
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -9,6 +14,7 @@ permissions:
 
 jobs:
   publish:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     environment: npm-publish
     steps:
@@ -23,7 +29,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Start enterprise services
         run: docker compose -f infra/docker-compose.yml up -d
@@ -57,8 +63,20 @@ jobs:
       - name: Verify package contents
         run: npm run pack:check
 
-      - name: Publish to npm
-        run: npm publish --access public
+      - name: Download reviewed signed archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(p.version)||process.env.RELEASE_TAG!==`v${p.version}`)throw Error("Release tag must match package version");'
+          ARCHIVE_NAME="$(node -p 'const p=require("./package.json"); p.name.replace(/^@/, "").replace("/", "-")+"-"+p.version+".tgz"')"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ARCHIVE_NAME" --dir "$RUNNER_TEMP/release-candidate"
+          node scripts/verify-release-archive.mjs --source . --archive "$RUNNER_TEMP/release-candidate/$ARCHIVE_NAME" --verified-archive "$RUNNER_TEMP/verified-release.tgz" --report "$RUNNER_TEMP/release-verification.json"
+
+      - name: Publish exact verified archive
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; import {createHash} from "node:crypto"; const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/release-verification.json")); if(createHash("sha256").update(fs.readFileSync(process.env.RUNNER_TEMP+"/verified-release.tgz")).digest("hex")!==r.archiveSha256)throw Error("Verified archive changed");'
+          npm publish "$RUNNER_TEMP/verified-release.tgz" --access public --ignore-scripts --provenance
 
       - name: Stop enterprise services
         if: always()

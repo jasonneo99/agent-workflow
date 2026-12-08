@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import os from "node:os";
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +13,7 @@ const args = process.argv.slice(2);
 const dryRun = takeFlag("--dry-run");
 const allowDirty = takeFlag("--allow-dirty");
 const skipTests = takeFlag("--skip-tests");
-const stageDir = takeOption("--stage-dir");
+const stageDir = takeOption("--stage-dir") ?? path.join(os.tmpdir(), `agentflow-release-${randomUUID()}`);
 const signingKey = takeOption("--signing-key") ?? process.env.AGENTFLOW_RELEASE_SIGNING_KEY ?? null;
 const signer = takeOption("--signer") ?? process.env.AGENTFLOW_RELEASE_SIGNER ?? null;
 const bump = args.shift() ?? "patch";
@@ -80,6 +82,7 @@ function main() {
   if (!skipTests) run("npm", ["test"]);
   run("npm", ["run", "pack:check"]);
   if (stageDir) run("npm", ["run", "agentflow", "--", "bundle-stage", "--out", stageDir, "--private-key", signingKey, "--signer", signer]);
+  run("npm", ["pack", path.join(path.resolve(rootDir, stageDir), "package"), "--ignore-scripts", "--offline", "--pack-destination", path.resolve(rootDir, stageDir)]);
 
   console.log("\nRelease preparation complete.");
   console.log(`Prepared version: ${nextVersion}`);
@@ -88,6 +91,7 @@ function main() {
   console.log(`git commit -m "Prepare v${nextVersion} package release"`);
   console.log("git push origin master");
   console.log("\nThen run the GitHub Actions workflow: Publish Package");
+  console.log(`Review the signed archive in ${stageDir}, attach that exact archive to the matching v${nextVersion} GitHub release, then dispatch Publish Package with that release tag.`);
 }
 
 function printPlan() {
@@ -102,6 +106,7 @@ function printPlan() {
   if (!skipTests) console.log("npm test");
   console.log("npm run pack:check");
   if (stageDir) console.log(`npm run agentflow -- bundle-stage --out ${JSON.stringify(stageDir)} --private-key ${key} --signer ${signerId}`);
+  console.log(`npm pack <staged-package> --ignore-scripts --offline --pack-destination <stage-directory>`);
 }
 
 function readPackageVersion() {

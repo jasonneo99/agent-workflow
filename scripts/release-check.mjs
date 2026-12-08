@@ -108,7 +108,8 @@ function checkTrustedPublisherWorkflow() {
   const text = fs.readFileSync(workflowPath, "utf8");
   record(/id-token:\s*write/.test(text), "OIDC permission", "publish.yml must grant id-token: write for npm Trusted Publishing.");
   record(/workflow_dispatch:/.test(text), "Manual publish trigger", "publish.yml should expose workflow_dispatch for explicit releases.");
-  record(/npm publish --access public/.test(text), "npm publish step", "publish.yml must publish the public npm package.");
+  record(/npm publish "\$RUNNER_TEMP\/verified-release\.tgz" --access public --ignore-scripts --provenance/.test(text)
+    && text.includes('node scripts/verify-release-archive.mjs'), "npm publish step", "publish.yml must verify and publish the exact signed archive with lifecycle scripts disabled.");
 }
 
 function checkBundleVersions(packageVersion, manifest, signature) {
