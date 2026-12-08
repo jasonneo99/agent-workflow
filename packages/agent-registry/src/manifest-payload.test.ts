@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {generateKeyPairSync} from "node:crypto";
 import {buildBundleManifest,bundleIntegrityRoots,compareBundleManifests,writeBundleManifest} from "./manifest.js";
 import {publicKeyFingerprint,signBundleManifest,verifyBundle} from "../../bundle-trust/src/index.js";
 
 async function fixture(){
-  const root=await fs.mkdtemp('/private/tmp/bundle-payload-test-');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'bundle-payload-test-'));
   await fs.mkdir(root+'/scripts');await fs.mkdir(root+'/skills');
   await fs.writeFile(root+'/package.json','{"version":"0.4.12"}');
   await fs.writeFile(root+'/dependency-record.json','{"synthetic-only":"1.0.0"}');

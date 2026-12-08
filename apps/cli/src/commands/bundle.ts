@@ -2,11 +2,30 @@ import type { CliContext } from "../lib/context.js";
 import type { Command } from "commander";
 import { writeProjectBundleState } from "../lib/builders-bundle.js";
 import { buildBundleManifest, bundleIntegrityRoots, compareBundleManifests, loadCommittedBundleManifest } from "../../../../packages/agent-registry/src/manifest.js";
+import { prepareBundlePayload } from "../../../../packages/bundle-trust/src/stage.js";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
 import { type ProjectBundleState, bundleTrustStorePath, publicKeyFingerprint, readBundleTrustStore, signBundleManifest, writeBundleTrustStore } from "../../../../packages/bundle-trust/src/index.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 export function registerBundleCommands(program: Command, ctx: CliContext): void {
+  program.command("bundle-stage")
+    .description("Stage an explicitly signed package payload without installation or publication")
+    .requiredOption("--out <directory>", "new output directory outside the source package")
+    .requiredOption("--private-key <file>", "external PEM signing key; never included in the payload")
+    .requiredOption("--signer <id>", "signer identity; does not add trust")
+    .option("--dependency-record <file>", "matching dependency lock record",path.join(ctx.rootDir,"package-lock.json"))
+    .action(async(options:{out:string;privateKey:string;signer:string;dependencyRecord:string})=>{
+      const inventoryDir=await fs.mkdtemp(path.join(os.tmpdir(),"agentflow-bundle-inventory-"));
+      let packed:{files:Array<{path:string}>};
+      try{
+        for(const name of ["user.npmrc","global.npmrc"])await fs.writeFile(path.join(inventoryDir,name),"");
+        packed=JSON.parse(execFileSync("npm",["pack","--dry-run","--ignore-scripts","--offline","--json","--userconfig",path.join(inventoryDir,"user.npmrc"),"--globalconfig",path.join(inventoryDir,"global.npmrc"),"--cache",path.join(inventoryDir,"cache")],{cwd:ctx.rootDir,encoding:"utf8",maxBuffer:16*1024*1024,timeout:30000,env:{PATH:process.env.PATH,LANG:"C",LC_ALL:"C"}}))[0];
+      }finally{await fs.rm(inventoryDir,{recursive:true,force:true});}
+      const result=await prepareBundlePayload({sourceDir:ctx.rootDir,outputDir:options.out,files:packed.files.map((file:{path:string})=>file.path),dependencyRecordPath:path.resolve(options.dependencyRecord),privateKeyPath:path.resolve(options.privateKey),signerId:options.signer});
+      console.log(JSON.stringify(result,null,2));
+    });
   program
     .command("bundle-adopt")
     .description("Record the current reusable bundle as adopted by a project")

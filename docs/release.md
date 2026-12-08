@@ -47,6 +47,21 @@ AGENTFLOW_RELEASE_SIGNER=release@example.com \
 ```
 
 `release:prepare` defaults to a patch bump. It updates package metadata, refreshes the bundle manifest, signs the bundle, and runs validation.
+
+To additionally prepare a signed payload from npm's actual package inventory,
+pass `--stage-dir /tmp/agentflow-reviewed-stage`. The directory must not already
+exist and must be outside the checkout. Staging runs after the existing checks,
+with npm lifecycle scripts disabled for inventory collection. It copies only
+selected regular files, adds the matching dependency record, and signs an
+explicit payload manifest. Signing keys and symlinked files are refused as
+payload inputs.
+
+The same operation is available as `agentflow bundle-stage --out <directory>
+--private-key <file> --signer <id>`. Its result remains `valid-untrusted` until
+the signer is independently trusted; staging neither installs nor publishes
+the package and does not transfer execution authority. The existing publish
+workflow still requires separate adoption of the reviewed staged artifact;
+this option does not change what that workflow publishes.
 The command reports whether a signing key is configured, but it does not print
 the local signing-key path.
 

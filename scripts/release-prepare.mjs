@@ -11,6 +11,7 @@ const args = process.argv.slice(2);
 const dryRun = takeFlag("--dry-run");
 const allowDirty = takeFlag("--allow-dirty");
 const skipTests = takeFlag("--skip-tests");
+const stageDir = takeOption("--stage-dir");
 const signingKey = takeOption("--signing-key") ?? process.env.AGENTFLOW_RELEASE_SIGNING_KEY ?? null;
 const signer = takeOption("--signer") ?? process.env.AGENTFLOW_RELEASE_SIGNER ?? null;
 const bump = args.shift() ?? "patch";
@@ -41,7 +42,18 @@ function main() {
     console.log(`\n${message}`);
     console.log("Dry-run output will use placeholder signing values.");
   } else if (!fs.existsSync(signingKey)) {
-    fail(`Signing key was not found: ${signingKey}`);
+    fail("Signing key file was not found.");
+  }
+
+  if (stageDir) {
+    const target = path.resolve(rootDir, stageDir);
+    try { fs.lstatSync(target); fail("Staging output must not already exist."); }
+    catch (error) { if (error?.code !== "ENOENT") throw error; }
+    let parent;
+    try { parent = fs.realpathSync(path.dirname(target)); }
+    catch { fail("Staging parent directory must already exist."); }
+    const relative = path.relative(fs.realpathSync(rootDir), path.join(parent, path.basename(target)));
+    if (!relative || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) fail("Staging output must be outside the checkout.");
   }
 
   const status = gitStatus();
@@ -67,6 +79,7 @@ function main() {
   run("npm", ["run", "typecheck"]);
   if (!skipTests) run("npm", ["test"]);
   run("npm", ["run", "pack:check"]);
+  if (stageDir) run("npm", ["run", "agentflow", "--", "bundle-stage", "--out", stageDir, "--private-key", signingKey, "--signer", signer]);
 
   console.log("\nRelease preparation complete.");
   console.log(`Prepared version: ${nextVersion}`);
@@ -88,6 +101,7 @@ function printPlan() {
   console.log("npm run typecheck");
   if (!skipTests) console.log("npm test");
   console.log("npm run pack:check");
+  if (stageDir) console.log(`npm run agentflow -- bundle-stage --out ${JSON.stringify(stageDir)} --private-key ${key} --signer ${signerId}`);
 }
 
 function readPackageVersion() {
@@ -103,7 +117,8 @@ function gitStatus() {
 }
 
 function run(command, commandArgs) {
-  console.log(`\n$ ${[command, ...commandArgs].join(" ")}`);
+  const visibleArgs = commandArgs.map((arg, index) => commandArgs[index - 1] === "--private-key" ? "<configured-signing-key>" : arg);
+  console.log(`\n$ ${[command, ...visibleArgs].join(" ")}`);
   const result = spawnSync(command, commandArgs, { cwd: rootDir, stdio: "inherit" });
   if (result.status !== 0) {
     process.exit(result.status ?? 1);
