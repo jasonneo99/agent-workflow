@@ -2,6 +2,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import type { FileSummaryInput, FileSummaryOutput, ModelProvider, ModelTier, StageExecutionInput, StageExecutionOutput } from "./types.js";
 import { logEgress } from "./egress-log.js";
+import { kiroChildEnvironment } from "./kiro-environment.js";
 import {
   buildFileSummaryPrompt,
   buildStageExecutionOutput,
@@ -137,7 +138,7 @@ export class KiroProvider implements ModelProvider {
       const { stdout, stderr } = await execFile(this.cliBin, args, {
         timeout: timeoutMs,
         maxBuffer: 20 * 1024 * 1024,
-        env: process.env
+        env: kiroChildEnvironment()
       });
       return [stdout, stderr].filter(Boolean).join("\n");
     } catch (error) {
