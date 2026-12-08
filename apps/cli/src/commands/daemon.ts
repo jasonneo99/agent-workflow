@@ -104,6 +104,7 @@ import { codexCliModelSummary, codexCliTierModelPreview } from "../dashboard/cod
 import { learningViewNeedsSettings, parseLearningSettingsSection, selectDaemonTrustSettings, selectLearningProjectRoot } from "../dashboard/daemon-settings.js";
 import { dashboardRunDurationMs, formatDashboardDuration } from "../dashboard/home-metrics.js";
 import { buildHumanInterventionItems } from "../dashboard/human-intervention.js";
+import { createHomeStorageReader } from "../dashboard/home-storage.js";
 import { dashboardIcon } from "../dashboard/icons.js";
 import { renderPreferenceScorecardHtml } from "../dashboard/outcome-accuracy.js";
 import { isTrustedLocalDashboardRequest } from "../dashboard/question-chat.js";
@@ -4423,25 +4424,30 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       return;
     }
 
+    // Workflow storage reads fall back instead of failing the page: Home must still show
+    // which required service is down, and the last work it could read.
+    const storage = beginHomeStorageRequest();
     const [runs, throughput, workflows, worker, supervisor, runtimeMonitor, roadmap, queue, projects, services, pendingApprovals, approvedExecutableApprovals] = await Promise.all([
-      loadCachedDashboardReport("dashboard-home:runs:25", () => listWorkflowRuns(25), 2_000),
-      loadCachedDashboardReport("dashboard-home:throughput:7", () => listWorkflowRunThroughput(7), 2_000),
+      storage.read("runs", () => loadCachedDashboardReport("dashboard-home:runs:25", () => listWorkflowRuns(25), 2_000), []),
+      storage.read("throughput", () => loadCachedDashboardReport("dashboard-home:throughput:7", () => listWorkflowRunThroughput(7), 2_000), []),
       loadWorkflows(ctx.rootDir),
       loadDashboardWorkerStatus(),
       loadDashboardSupervisorStatus(),
       loadCachedDashboardReport("runtime-monitor", () => loadRuntimeMonitorReport()),
       loadCachedDashboardReport("roadmap", () => loadRoadmapDashboardReport()),
-      loadCachedDashboardReport("dashboard-home:queue:latest-related:100", () => listWorkflowQueue(100, { latestRelated: true }), 2_000),
-      loadCachedDashboardReport("projects:100", () => listProjectStorageSummaries(100)),
+      storage.read("queue", () => loadCachedDashboardReport("dashboard-home:queue:latest-related:100", () => listWorkflowQueue(100, { latestRelated: true }), 2_000), []),
+      storage.read("projects", () => loadCachedDashboardReport("projects:100", () => listProjectStorageSummaries(100)), []),
       loadCachedDashboardReport("services", () => checkServices()),
-      listActionApprovals({ status: "pending", limit: 25 }),
-      listActionApprovals({ status: "approved", limit: 25 })
+      storage.read("approvals:pending", () => listActionApprovals({ status: "pending", limit: 25 }), []),
+      storage.read("approvals:approved", () => listActionApprovals({ status: "approved", limit: 25 }), [])
     ]);
-    const agentImprovementPendingPromotions = await loadCachedDashboardReport(
+    const agentImprovementPendingPromotions = await storage.read("agent-improvement", () => loadCachedDashboardReport(
       "dashboard-home:agent-improvement-pending",
       () => loadAgentImprovementPendingSummary(projects).then((summary) => summary.projects),
       30_000
-    );
+    ), []);
+    const workflowStorage = storage.state();
+    if (workflowStorage.unavailable) console.error(`Dashboard Home rendered without workflow storage: ${redactApprovalCardText(workflowStorage.errors.join("; "), 500)}`);
     const health: DashboardHomeHealth = {
       worker,
       supervisor,
@@ -4456,7 +4462,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       approvedExecutableApprovals: approvedExecutableApprovals.filter((approval) => isExecutableApprovalAction(approval.actionType) && !approval.executedAt),
       learningDaemon: null,
       learningReceipts: null,
-      agentImprovementPendingPromotions
+      agentImprovementPendingPromotions,
+      workflowStorage
     };
     const daemonProject = supervisor.learningProject ?? process.env.AGENTFLOW_DASHBOARD_PROJECT ?? "templates/project";
     [health.learningDaemon, health.learningReceipts] = await Promise.all([
@@ -4576,6 +4583,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     return [openai, codex, anthropic, deepseek, gemini, local, byo, compatible, muse, bedrock, kiro, mock];
   }
 
+  const beginHomeStorageRequest = createHomeStorageReader();
   async function loadCachedDashboardReport<T>(key: string, load: () => Promise<T>, ttlMs = dashboardReportCacheTtlMs): Promise<T> {
     let cached = dashboardReportCache.get(key);
     if (!cached && isDurableDashboardReportKey(key)) {
@@ -5685,7 +5693,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       loadRuntimePortStatuses(),
       loadRuntimeProcessGroups(),
       loadMcpPipelineStatus({ checkMcp: Boolean(input.checkMcp) }),
-      listStaleTerminalWorkflowRuns(parseStaleRunReconcileLimit()),
+      // Unreadable storage is reported by the service checks above; it must not fail the whole report.
+      listStaleTerminalWorkflowRuns(parseStaleRunReconcileLimit()).catch(() => []),
       loadLocalModelRuntimeStatus()
     ]);
     const mcpCandidates = await loadRuntimeMcpCleanupCandidates(ctx);
@@ -8197,7 +8206,7 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
   function renderDashboardHtml(runs: Awaited<ReturnType<typeof listWorkflowRuns>>, workflows: Awaited<ReturnType<typeof loadWorkflows>>, health: DashboardHomeHealth, throughput: WorkflowThroughputBucket[], supervision?: RuntimeSupervision): string {
     const activeRuns = runs.filter((run) => run.status === "queued" || run.status === "leased" || run.status === "running");
     const recentRuns = runs.filter((run) => run.status === "completed" || run.status === "failed").slice(0, 8);
-    const humanInterventions = buildHumanInterventionItems({ supervision, mcpRequired: supervision?.mcpRequired, pendingApprovals: health.pendingApprovals, approvedExecutableApprovals: health.approvedExecutableApprovals, queue: health.queue, workerStatus: health.worker.status, supervisorStatus: health.supervisor.status, mcpStatus: health.runtimeMonitor.mcpPipeline.status, missingServices: health.services.filter((service) => !service.reachable).map((service) => service.endpoint.name), learningDaemonError: health.learningDaemon?.lastError, approvalBacklogErrors: health.learningDaemon?.approvalBacklogErrors, approvalBacklogWarnings: health.learningDaemon?.approvalBacklogWarnings, agentImprovementPending: health.agentImprovementPendingPromotions });
+    const humanInterventions = buildHumanInterventionItems({ supervision, mcpRequired: supervision?.mcpRequired, pendingApprovals: health.pendingApprovals, approvedExecutableApprovals: health.approvedExecutableApprovals, queue: health.queue, workerStatus: health.worker.status, supervisorStatus: health.supervisor.status, mcpStatus: health.runtimeMonitor.mcpPipeline.status, missingServices: health.services.filter((service) => !service.reachable).map((service) => service.endpoint.name), learningDaemonError: health.learningDaemon?.lastError, approvalBacklogErrors: health.learningDaemon?.approvalBacklogErrors, approvalBacklogWarnings: health.learningDaemon?.approvalBacklogWarnings, agentImprovementPending: health.agentImprovementPendingPromotions, workflowStorage: health.workflowStorage });
     const failedRuns = health.queue.filter((item) => item.runStatus === "failed").length;
     const terminalRuns = runs.filter((run) => run.status === "completed" || run.status === "failed");
     const completedRuns = terminalRuns.filter((run) => run.status === "completed").length;

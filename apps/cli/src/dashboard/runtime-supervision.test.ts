@@ -16,3 +16,8 @@ test('Linux alone does not waive supervisor or MCP checks',async()=>{
  const result=await inspectRuntimeSupervision({env:{},platform:'linux',legacyStatus:'missing'});
  assert.equal(result.status,'missing');assert.equal(result.mcpRequired,true);
 });
+test('a degraded detail names the units that are not active first',async()=>{
+ const result=await inspectRuntimeSupervision({env:{AGENTFLOW_SUPERVISION:'systemd'},platform:'linux',legacyStatus:'running',probe:async unit=>unit.includes('learning')?'inactive':'active'});
+ assert.equal(result.status,'degraded');
+ assert.equal(result.detail,'agent-workflow-learning.service: inactive (other 2 active)');
+});

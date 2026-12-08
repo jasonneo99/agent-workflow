@@ -1,6 +1,7 @@
 // Types shared by the daemon and dashboard commands, moved out of daemon.ts
 // without changes so the command module stays reviewable.
 import type { CliContext } from "../lib/context.js";
+import type { HomeStorageState } from "../dashboard/home-storage.js";
 import type { ArtifactLifecycleAction, ArtifactLifecyclePolicy, DashboardActionApproval, DashboardFeedbackTarget, DashboardLearningDaemonStatus, DashboardLocalHoldoutRoutingStatus, DashboardLocalLlmRoutingDecisionTimeline, DashboardLocalLlmRoutingNoteApplicationStatus, DashboardLocalProviderEvidence, DashboardProjectSummary, DashboardRoleAuditExportSummary, DashboardRouteReceiptTrendReport, DashboardRunStatus, DashboardSupervisorStatus, DashboardWorkerLane, DashboardWorkerStatus, LearningActionReceiptLog, LearningDaemonMode, LocalLlmBenchmarkReceiptReport, LocalLlmCacheTrendReport, LocalLlmCostLedgerReport, LocalLlmDownloadRecommendationReport, LocalLlmInstallationPlanReport, LocalLlmInventoryReport, LocalLlmPrunePlanReport, LocalLlmRoutingDecisionSnapshotReport, LocalLlmRoutingRecommendationReport, LocalLlmSetupChecklistReport, LocalLlmSetupGuideReport, RuntimeMonitorReport, ServerReadinessCheckStatus, AgentImprovementPendingProject } from "../lib/cli-types.js";
 import type { buildGraphHandoffPayload } from "../lib/builders-shared.js";
 import type { AgentCard } from "../../../../packages/agent-registry/src/schemas.js";
@@ -308,6 +309,8 @@ export type DashboardHomeHealth = {
   learningDaemon: DashboardLearningDaemonStatus | null;
   learningReceipts: LearningActionReceiptLog | null;
   agentImprovementPendingPromotions: AgentImprovementPendingProject[];
+  /** Set when Home could not read workflow storage and shows last-known or empty work instead. */
+  workflowStorage?: HomeStorageState;
 };
 
 export type DashboardModelCatalogProvider = {
