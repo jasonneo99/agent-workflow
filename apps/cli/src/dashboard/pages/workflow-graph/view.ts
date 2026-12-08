@@ -627,6 +627,7 @@ export function renderWorkflowGraphDashboardHtml(report: DashboardWorkflowGraphR
     </section>
     ${visual}
     ${renderGraphPendingApprovalsHtml(report)}
+    ${renderGraphWorkOwnershipHtml(report.workOwnership)}
     ${renderRecentGraphExportsHtml(report.recentGraphExports, projectValue)}
     ${renderFocusedStageRunsHtml(report, projectValue, clearStageHref)}
     <section class="panel"><h2>Stage Matrix</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Stage</th><th>Agent</th><th>Pattern</th><th>Subagents</th><th>Tokens</th><th>Approval</th><th>Policy</th></tr></thead><tbody>${stageRows}</tbody></table></div></section>
@@ -639,6 +640,16 @@ export function renderGraphPendingApprovalsHtml(report: Pick<DashboardWorkflowGr
   const counts = new Map(report.pendingApprovalCounts?.map(row => [row.runId, row.count]));
   const rows = report.runs.map(run => `<tr><td><a href="/run?id=${encodeURIComponent(run.id)}">${escapeHtml(run.id)}</a></td><td>${escapeHtml(run.status)}</td><td>${counts.get(run.id) === null || counts.get(run.id) === undefined ? "Unavailable" : formatNumber(counts.get(run.id)!)}</td></tr>`).join("");
   return `<section class="panel"><h2>Pending approvals</h2><p class="muted">Current pending action approvals for the displayed runs. Policy approval requirements and handoff acknowledgment are separate. Counts are a snapshot; open a run for details.</p><div class="table-wrap"><table><thead><tr><th>Run</th><th>Run status</th><th>Pending approvals</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
+export function renderGraphWorkOwnershipHtml(ownership: DashboardWorkflowGraphReport["workOwnership"]): string {
+  const heading = '<section class="panel"><h2>Active work owners</h2><p class="muted">Selected project only, including when run history shows all projects. Registered work intents are a snapshot of declared ownership, not execution permission or proof that no other work is running.</p>';
+  if (!ownership?.available) return `${heading}<p>Ownership and overlap information unavailable.</p></section>`;
+  const conflicts = ownership.conflicts.length
+    ? `<p>Potential conflicts under the work-intent policy (matching objective or overlapping file scopes):</p><ul>${ownership.conflicts.map(pair=>`<li>${escapeHtml(pair.left)} ↔ ${escapeHtml(pair.right)}</li>`).join("")}</ul>`
+    : '<p>No conflicts among the registered active intents.</p>';
+  const rows = ownership.owners.map(owner=>`<tr><td>${escapeHtml(owner.owner)}</td><td>${owner.fileScopes.length ? owner.fileScopes.map(scope=>`<code>${escapeHtml(scope)}</code>`).join("<br>") : "Whole project"}</td><td>${escapeHtml(owner.expiresAt)}</td></tr>`).join("");
+  return `${heading}${conflicts}${rows ? `<div class="table-wrap"><table><thead><tr><th>Owner</th><th>Declared file scopes</th><th>Expires</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p>No registered active work intents.</p>'}</section>`;
 }
 
 export function renderWorkflowMindMapHtml(report: WorkflowGraphReport, stages: WorkflowGraphReport["stages"]): string {

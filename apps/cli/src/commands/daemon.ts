@@ -1,5 +1,6 @@
 import {inspectRuntimeSupervision, type RuntimeSupervision} from '../dashboard/runtime-supervision.js';
 import { loadGraphPendingApprovals } from "../dashboard/graph-approvals.js";
+import { loadGraphWorkOwnership } from "../dashboard/graph-work-ownership.js";
 import { countActionApprovals } from "../../../../packages/storage/src/action-approvals.js";
 import { renderTrainingProposalsHtml, loadTrainingProposalEvaluationViews, renderCandidateComparisonsHtml, renderLearningDashboardHtml, loadAgentImprovementPendingSummary, renderFeedbackBulkReviewHtml, renderFeedbackInboxHtml, writeLearningSettings } from "../dashboard/pages/learning/view.js";
 import { renderWorkflowGraphDashboardHtml, normalizeDashboardGraphPreset, listDashboardGraphHandoffExports, isFocusedStageVerificationRun, isFocusedStageFixRun, dashboardWorkflowGraphRunFromStorage, dashboardRunMatchesStatus, renderDashboardGraphHandoffView, loadDashboardGraphHandoffView } from "../dashboard/pages/workflow-graph/view.js";
@@ -5396,7 +5397,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       runWarnings.push(`Graph presets unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
     const pendingApprovalCounts = await loadGraphPendingApprovals(runs.map(run => run.id), countActionApprovals);
-    return { ...report, pendingApprovalCounts, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
+    const workOwnership = await loadGraphWorkOwnership(projectDir);
+    return { ...report, workOwnership, pendingApprovalCounts, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
   }
 
   async function loadDockerMonitorStatus(): Promise<RuntimeMonitorReport["docker"]> {
