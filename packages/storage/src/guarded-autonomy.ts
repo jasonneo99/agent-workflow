@@ -98,14 +98,31 @@ export async function issueStageAuthorityGrant(input: {
   return grant;
 }
 
-export async function assertStageAuthority(input: { grant: StageAuthorityGrant; mutation: boolean }): Promise<void> {
-  const keys = Object.keys(input.grant.breaker_generations).map((key) => {
+export async function assertStageAuthority(input: {
+  grant: StageAuthorityGrant;
+  mutation: boolean;
+  /** Trusted current task scope, never a field taken from a peer or provider response. */
+  expected: { projectId: string; runId: string; stageId: string };
+}): Promise<void> {
+  const grant = stageAuthorityGrantSchema.parse(input.grant);
+  if (!input.expected || grant.project_id !== input.expected.projectId
+    || grant.run_id !== input.expected.runId || grant.stage_id !== input.expected.stageId) {
+    throw new Error("Stage authority denied: current execution scope is unavailable or mismatched.");
+  }
+  // A grant-shaped object or a peer's consent claim is not an issued grant.
+  const registered = await withClient((client) => client.query(
+    `select 1 from authority_grants where id=$1 and project_id=$2 and run_id=$3::uuid
+      and stage_id=$4 and grant_payload=$5::jsonb`,
+    [grant.id, input.expected.projectId, input.expected.runId, input.expected.stageId, JSON.stringify(grant)]
+  ));
+  if (registered.rowCount !== 1) throw new Error("Stage authority denied: grant is unregistered or altered.");
+  const keys = Object.keys(grant.breaker_generations).map((key) => {
     const separator = key.indexOf(":");
     return { scope: key.slice(0, separator) as BreakerScope, scopeId: key.slice(separator + 1) };
   });
   let breakers: BreakerState[] | null = null;
   try { breakers = await listCurrentBreakers(keys); } catch { breakers = null; }
-  const decision = authorizeGuardedAction({ grant: input.grant, currentBreakers: breakers, now: new Date().toISOString(), mutation: input.mutation });
+  const decision = authorizeGuardedAction({ grant, currentBreakers: breakers, now: new Date().toISOString(), mutation: input.mutation });
   if (!decision.allowed) throw new Error(`Stage authority denied: ${decision.reasons.join("; ")}`);
 }
 

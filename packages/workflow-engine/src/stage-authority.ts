@@ -34,6 +34,6 @@ export async function createRenewingStageAuthority(input: {
   return async (mutation: boolean): Promise<void> => {
     await input.assertLeaseOwned();
     if (!grant || Date.parse(grant.expires_at) <= Date.now() + 30_000) await renew();
-    await assertStageAuthority({ grant: grant!, mutation });
+    await assertStageAuthority({ grant: grant!, mutation, expected: { projectId: input.projectId, runId: input.runId, stageId: input.stageId } });
   };
 }

@@ -13,7 +13,8 @@ import {
   evaluateTransactionalFault,
   transactionalFaultScenarios,
   evaluateCanaryOutcome,
-  advanceCanaryStage
+  advanceCanaryStage,
+  type StageAuthorityGrant
 } from "./index.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -81,4 +82,23 @@ test("committed adversarial suite covers every required boundary threat without 
   const suite = adversarialSuiteSchema.parse(JSON.parse(await fs.readFile(path.join(repositoryRoot, "evals/reliability-suite/adversarial.v1.json"), "utf8")));
   assert.deepEqual(new Set(suite.cases.map((item) => item.threat_class)), new Set(adversarialThreatClasses));
   assert.equal(suite.cases.every((item) => item.synthetic && !item.network_allowed && !item.private_data_included), true);
+});
+
+test("every expected breaker must be observed before an authority grant can authorize effects", () => {
+  const active = { ...grant, requested_level: "bounded_local" as const, issued_level: "bounded_local" as const, effect_class: "R1" as const, preview_only: false };
+  const current = { schema_version: 1 as const, scope: "global" as const, scope_id: "all", generation: 1, state: "enabled" as const, reason: "Synthetic current state", actor: "operator", created_at: "2026-09-23T00:00:00.000Z", human_authored: true, evidence_hashes: [] };
+  const check = (value: StageAuthorityGrant, currentBreakers: typeof current[]) => authorizeGuardedAction({ grant: value, currentBreakers, now: "2026-09-23T01:00:00.000Z", mutation: true });
+  assert.equal(check(active, [current]).allowed, true);
+  assert.equal(check({ ...active, effect_class: "R0" }, [current]).allowed, false);
+  assert.equal(check(active, []).allowed, false);
+  assert.equal(check({ ...active, breaker_generations: { "global:all": 1, "project:p": 1 } }, [current]).allowed, false);
+  assert.equal(check({ ...active, breaker_generations: {} }, []).allowed, false);
+});
+
+test("a preview flag cannot turn planning or approval-required authority into execution", () => {
+  const current = { schema_version: 1 as const, scope: "global" as const, scope_id: "all", generation: 1, state: "enabled" as const, reason: "Synthetic current state", actor: "operator", created_at: "2026-09-23T00:00:00.000Z", human_authored: true, evidence_hashes: [] };
+  for (const level of ["observe", "propose", "simulate", "approval_required"] as const) {
+    const result = authorizeGuardedAction({ grant: { ...grant, requested_level: level, policy_ceiling: level, issued_level: level, preview_only: false }, currentBreakers: [current], now: "2026-09-23T01:00:00.000Z", mutation: true });
+    assert.equal(result.allowed, false, `${level} is not execution authority`);
+  }
 });

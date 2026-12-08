@@ -92,11 +92,18 @@ export function authorizeGuardedAction(input: {
   const reasons: string[] = [];
   if (Date.parse(input.now) >= Date.parse(grant.expires_at)) reasons.push("authority grant expired");
   if (grant.preview_only && input.mutation) reasons.push("preview-only grant cannot authorize mutation");
+  if (input.mutation && !["bounded_local", "approved_execute"].includes(grant.issued_level)) reasons.push("issued authority is not executable");
+  if (input.mutation && grant.effect_class === "R0") reasons.push("R0 grant cannot authorize mutation");
+  if (!Object.keys(grant.breaker_generations).length) reasons.push("authority grant has no breaker generations");
   if (input.currentBreakers === null) {
     if (input.mutation) reasons.push("current breaker state is unreadable");
     return { allowed: !input.mutation && reasons.length === 0, level: "observe", reasons };
   }
   const breakers = input.currentBreakers.map((item) => breakerStateSchema.parse(item));
+  const observedKeys = new Set(breakers.map((item) => `${item.scope}:${item.scope_id}`));
+  for (const key of Object.keys(grant.breaker_generations)) {
+    if (!observedKeys.has(key)) reasons.push(`missing current breaker state for ${key}`);
+  }
   for (const breaker of breakers) {
     const key = `${breaker.scope}:${breaker.scope_id}`;
     const expected = grant.breaker_generations[key];
