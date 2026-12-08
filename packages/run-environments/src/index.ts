@@ -8,6 +8,7 @@ import { assertFileReadAllowed } from "../../local-tools/src/file-reader.js";
 import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js';
 import { ENVIRONMENT_COMMAND, runEnvironmentsSchema, type EnvironmentContext, type EnvironmentProfile } from "./schema.js";
 import { testEvidence, verificationCommandMatches, type TestEvidence } from "./evidence.js";
+import { assertExcludedSourceCoverage, EXCLUDED_SOURCE_SAMPLE } from "./source-coverage.js";
 
 export { environmentProfileSchema, runEnvironmentsSchema, ENVIRONMENT_COMMAND } from "./schema.js";
 export type { EnvironmentContext, EnvironmentProfile, RunEnvironments } from "./schema.js";
@@ -33,6 +34,8 @@ export interface EnvironmentPlan {
   sourceFiles: Array<{ path: string; sha256: string; bytes: number; mode: number }>;
   imageTag: string | null;
   spec: EnvironmentProfile;
+  /** Tracked files under the profile's paths that source_extensions left out (sample), when any. */
+  excludedSourceFiles?: { count: number; sample: string[] };
 }
 export interface EnvironmentEvidence {
   schemaVersion: 1;
@@ -54,6 +57,7 @@ export interface EnvironmentEvidence {
   receiptPath: string | null;
   cleanup: "not-needed" | "complete" | "failed";
   resources: { containers: string[]; network: string | null };
+  excludedSourceFiles?: { count: number; sample: string[] };
 }
 export interface EnvironmentResult extends ProcessResult {
   environment: EnvironmentEvidence;
@@ -97,8 +101,8 @@ function privatePath(relative: string): boolean {
     /^\.env(?:\.|$)/u.test(part) || /\.(?:pem|key)$/iu.test(part) || /^id_(?:rsa|ed25519)(?:\.|$)/u.test(part));
 }
 
-async function snapshot(root: string, profile: EnvironmentProfile, project: ProjectConfig): Promise<Snapshot> {
-  const files = new Map<string, Snapshot[number]>();
+async function snapshot(root: string, profile: EnvironmentProfile, project: ProjectConfig): Promise<{ files: Snapshot; excluded: string[] }> {
+  const files = new Map<string, Snapshot[number]>(), excluded: string[] = [];
   const visibility=await runProcess(['git','ls-files','--cached','--others','--exclude-standard','-z'],{cwd:root,timeoutMs:10000,maxOutputChars:2_000_000});
   if(visibility.timedOut||visibility.outputTruncated)throw Error('Git source visibility could not be bounded');
   const visible=visibility.exitCode===0?new Set(visibility.stdout.split('\0').filter(Boolean)):null;
@@ -116,7 +120,7 @@ async function snapshot(root: string, profile: EnvironmentProfile, project: Proj
     }
     const absolute = path.join(root, relative);
     const stat = await fs.lstat(absolute);
-    if(!explicit&&!stat.isDirectory()&&profile.source_extensions?.length&&!profile.source_extensions.includes(path.extname(relative)))return;
+    if(!explicit&&!stat.isDirectory()&&profile.source_extensions?.length&&!profile.source_extensions.includes(path.extname(relative))){excluded.push(relative);return;}
     if (stat.isSymbolicLink() || await fs.realpath(absolute) !== absolute) throw Error(`Environment source contains a symlink: ${relative}`);
     if (stat.isDirectory()) {
       for (const entry of (await fs.readdir(absolute)).sort()) await walk(`${relative}/${entry}`, false);
@@ -142,7 +146,7 @@ async function snapshot(root: string, profile: EnvironmentProfile, project: Proj
   };
   for (const relative of [...new Set([...profile.source_paths, ...profile.dependency_paths,...profile.fixture_paths??[]])]) await walk(relative, true);
   if (!files.size) throw Error("Environment source snapshot is empty.");
-  return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
+  return { files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), excluded: excluded.sort() };
 }
 
 async function resolvePlan(input: { cwd: string; project: ProjectConfig; context: EnvironmentContext; commandLine?: string }) {
@@ -154,7 +158,9 @@ async function resolvePlan(input: { cwd: string; project: ProjectConfig; context
   const root = await fs.realpath(input.cwd);
   const config = runEnvironmentsSchema.parse(input.project.execution.environments);
   const spec = config.profiles[selected]!;
-  const files = await snapshot(root, spec, input.project);
+  const { files, excluded } = await snapshot(root, spec, input.project);
+  // Only a container is limited to the snapshot; a native profile runs in the checkout.
+  if (spec.kind === "container") assertExcludedSourceCoverage({ profile: selected, kept: files, excluded });
   const dependencyFiles = files.filter(file => spec.dependency_paths.some(item => file.path === item || file.path.startsWith(`${item}/`)));
   const dependencyHash = hash(stable(dependencyFiles.map(file => ({ path: file.path, sha256: file.sha256, mode: file.mode }))));
   const recipeHash = hash(stable({ schemaVersion: 1, profile: selected, dockerContext: config.docker_context, spec, dependencyHash }));
@@ -162,7 +168,8 @@ async function resolvePlan(input: { cwd: string; project: ProjectConfig; context
   const sourceHash = hash(stable(sourceFiles));
   const plan: EnvironmentPlan = { schemaVersion: 1, profile: selected, kind: spec.kind, platform: spec.platform, spec,
     recipeHash, dependencyHash, sourceHash, sourceFiles,
-    imageTag: spec.kind === "container" ? `agentflow-env:${hash(root).slice(0, 12)}-${hash(recipeHash + sourceHash).slice(0, 40)}` : null };
+    imageTag: spec.kind === "container" ? `agentflow-env:${hash(root).slice(0, 12)}-${hash(recipeHash + sourceHash).slice(0, 40)}` : null,
+    ...(excluded.length ? { excludedSourceFiles: { count: excluded.length, sample: excluded.slice(0, EXCLUDED_SOURCE_SAMPLE) } } : {}) };
   return { plan, files, root, config };
 }
 
@@ -268,7 +275,8 @@ async function executeEnvironment(input: EnvironmentExecutionInput & ({operation
   const evidence: EnvironmentEvidence = { schemaVersion: 1, authority: "execution-evidence-only", runId: input.context.runId,
     taskId: input.context.taskId ?? null, attemptId, profile: plan.profile, status: "blocked", phase: "preparation", reason: null,
     platform: plan.platform, recipeHash: plan.recipeHash, dependencyHash: plan.dependencyHash, sourceHash: plan.sourceHash,
-    imageId: null, runtimeHash: null, readiness: [], receiptPath: null, cleanup: "not-needed", resources: { containers: [], network: null } };
+    imageId: null, runtimeHash: null, readiness: [], receiptPath: null, cleanup: "not-needed", resources: { containers: [], network: null },
+    ...(plan.excludedSourceFiles ? { excludedSourceFiles: plan.excludedSourceFiles } : {}) };
   const directory = await freezeRecipe(root, plan, input.context);
   const runner = input.runner ?? runProcess;
   const containers: string[] = [];

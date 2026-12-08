@@ -728,6 +728,31 @@ test("verify failures confined outside the agent footprint are environmental", (
   assert.deepEqual(attribution.files, ["scratch/dirty.ts"]);
 });
 
+test("verify failures in clean files the run did not touch are not called pre-existing changes", () => {
+  const clean = attributeVerifyFailure({
+    outputLines: ["src/clean.test.ts(6,35): error TS7016: missing declaration file"],
+    footprintBefore: new Set(),
+    footprintAfter: new Set(),
+    cwd: "/repo"
+  });
+  assert.equal(clean.kind, "agent");
+  assert.deepEqual(clean.files, ["src/clean.test.ts"]);
+  const mixed = attributeVerifyFailure({
+    outputLines: ["scratch/dirty.ts(6,30): error TS2835: x", "src/clean.test.ts(6,35): error TS7016: y"],
+    footprintBefore: new Set(["scratch/dirty.ts"]),
+    footprintAfter: new Set(["scratch/dirty.ts"]),
+    cwd: "/repo"
+  });
+  assert.equal(mixed.kind, "agent");
+  const untrackedDirectory = attributeVerifyFailure({
+    outputLines: ["scratch/new/dirty.ts(1,1): error TS1: x"],
+    footprintBefore: new Set(["scratch/new/"]),
+    footprintAfter: new Set(["scratch/new/"]),
+    cwd: "/repo"
+  });
+  assert.equal(untrackedDirectory.kind, "environmental");
+});
+
 test("verify failures touching the agent footprint stay agent-attributed", () => {
   const attribution = attributeVerifyFailure({
     outputLines: [

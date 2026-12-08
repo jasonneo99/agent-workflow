@@ -163,7 +163,13 @@ export function attributeVerifyFailure(input: {
   const files = extractVerifyFailureFiles(input.outputLines.join("\n"), input.cwd);
   if (input.footprintBefore === null || input.footprintAfter === null || files.length === 0) return { kind: "agent", files };
   const footprint = diffGitFootprint(input.footprintBefore, input.footprintAfter);
-  return { kind: files.every((file) => !verifyFileInFootprint(file, footprint) && !input.ownedFiles?.has(file)) ? "environmental" : "agent", files };
+  // Environmental means pre-existing uncommitted changes: a named file must
+  // have been dirty before the run, not merely untouched by it. A clean file
+  // that fails (for example, because a dependency is missing in the check's
+  // environment) is left to the agent path and its baseline comparison.
+  const preDirty = input.footprintBefore;
+  return { kind: files.every((file) => verifyFileInFootprint(file, preDirty) && !verifyFileInFootprint(file, footprint)
+    && !input.ownedFiles?.has(file)) ? "environmental" : "agent", files };
 }
 
 const execFileAsync = promisify(execFile);

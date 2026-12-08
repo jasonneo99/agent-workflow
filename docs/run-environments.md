@@ -180,6 +180,12 @@ Readiness proves tool and service availability; only the actual test command
 proves its collection and assertions. Preserve a failed full-suite result even
 when a focused test passes.
 
+Tracked files that `source_extensions` leaves out are listed in the plan and
+environment evidence as `excludedSourceFiles`. A container profile refuses to
+prepare when the excluded files include a TypeScript declaration (`.d.ts`,
+`.d.mts`, `.d.cts`) or a code module that kept code imports by a relative path;
+the message names the extension to add.
+
 Environment verification patterns select the parser for a literal command;
 they are not commands to expand and execute. Prepared authoring and independent
 verification both use the source-scoped recipes selected by the runtime. The
