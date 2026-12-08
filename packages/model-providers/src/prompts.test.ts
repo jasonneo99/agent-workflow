@@ -471,3 +471,23 @@ test("an implement stage receives the architecture plan whole rather than a 1800
   const oversized = buildStagePrompt({ runId: "run", taskId: "task", workflowId: "w", workflowTask: "t", stageId: "implement", stageGoal: "g", agentId: "a", agentName: "a", agentPrompt: "p", compiledBrief: "", projectConfig: projectConfigSchema.parse({ project: { name: "test", autonomy: 3 } }), priorReceipts: [], priorStageArtifacts: [{ stageId: "architecture", agentId: "technical-architect", summary: "s", artifact: { blob: "x".repeat(PRIOR_STAGE_ARTIFACT_MAX_CHARS * 2) } }] });
   assert.match(oversized, /\.\.\.\[truncated \d+ chars\]/u, "artifacts stay bounded");
 });
+
+test("an implement stage sees its required checks even when a long brief drops the appended section", () => {
+  const project = projectConfigSchema.parse({ project: { name: "Synthetic service" } });
+  const appended = "\n## Required literal candidate verification\n- npm test\n";
+  const compiledBrief = "# Brief\n\n## Exact Source Evidence\n" + "x".repeat(60_000) + appended;
+  const input = { runId: "run", taskId: "task", workflowId: "feature", workflowTask: "Add a check", stageId: "implement", stageGoal: "Implement it",
+    agentId: "implementation-agent", agentName: "Implementer", agentPrompt: "Implement", compiledBrief, projectConfig: project,
+    executionPipeline: { required: true, sourceChanges: true }, requiredVerificationCommands: ["npm test", "npm test", "npm run typecheck"],
+    stagePattern: { type: "executor" as const, requiresVerifier: false, promotionGate: "evaluation" as const, stopConditions: [] },
+    priorReceipts: [], priorStageArtifacts: [] };
+  assert.ok(!selectCompiledBriefForPrompt(compiledBrief, 6000, "implement").includes("Required literal candidate verification"));
+  const section = buildStagePrompt(input).split("Required verification for this run's source scope")[1]?.split("Compiled project/workflow brief:")[0] ?? "";
+  assert.equal(section.match(/^- npm test$/gmu)?.length, 1);
+  assert.match(section, /^- npm run typecheck$/mu);
+  assert.match(section, /after your last file change/u);
+  assert.match(section, /narrower, substitute or earlier run does not count/u);
+  assert.ok(!buildStagePrompt({ ...input, requiredVerificationCommands: [] }).includes("Required verification for this run's source scope"));
+  assert.ok(!buildStagePrompt({ ...input, executionPipeline: { required: true, sourceChanges: false } }).includes("Required verification for this run's source scope"));
+  assert.ok(!buildStagePrompt({ ...input, stagePattern: { ...input.stagePattern, type: "verifier" as const } }).includes("Required verification for this run's source scope"));
+});

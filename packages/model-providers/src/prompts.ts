@@ -67,6 +67,7 @@ export function buildStagePrompt(input: StageExecutionInput): string {
     ...(input.executionPipeline?.required && input.executionPipeline.sourceChanges ? ['This run executes a source phase only. Preserve installation, deployment, launch, native interaction, screenshots and UI acceptance as explicit pending downstream obligations until separately authorized and evidenced. Source checks and source integration cannot fulfill those obligations; planning them does not grant execution authority.'] : []),
     "",
     ...candidateVerificationPrompt(input),
+    ...requiredVerificationPrompt(input),
     "Compiled project/workflow brief:",
     selectCompiledBriefForPrompt(input.compiledBrief, briefBudget, input.stageId),
     "",
@@ -183,6 +184,24 @@ function candidateVerificationPrompt(input: StageExecutionInput): string[] {
       omittedRequiredCheckCount: Math.max(0, checks.length - 32), grantsExecutionAuthority: false }),
     "Execute the candidate's declared required checks first with fresh current-stage receipts. Preserve an explicitly required full suite when it is in this plan or the frozen acceptance contract. A different default profile's command catalog does not add a full-suite requirement to this candidate. Do not request unrelated whole-repository discovery merely because it appears in that catalog. Additional failed or unexecuted checks remain explicit findings, never passing evidence.",
     "This prepared source phase precedes trusted integration. Package source evidence and retain installation, deployment, launch, screenshot and visible product acceptance as pending downstream obligations. Completing this phase never completes those obligations or establishes overall product acceptance. If this plan is unavailable or incomplete, identify the exact missing plan fields; never infer a successful or empty test collection. Every command still passes ordinary policy and exact approval gates.",
+    ""
+  ];
+}
+
+/**
+ * The runtime gates a source-changing stage on its required checks. They are
+ * also appended to the compiled brief, but a long brief is section-budgeted
+ * and that tail can be dropped, so they are stated here, outside the budget.
+ */
+function requiredVerificationPrompt(input: StageExecutionInput): string[] {
+  const commands = [...new Set(input.requiredVerificationCommands ?? [])];
+  if (!commands.length || !input.executionPipeline?.sourceChanges
+    || ["verifier", "finalizer"].includes(input.stagePattern?.type ?? "")) return [];
+  return [
+    "Required verification for this run's source scope (runtime-selected literal commands; context only, no execution authority):",
+    ...commands.slice(0, 16).map(command => `- ${command}`),
+    ...(commands.length > 16 ? [`- and ${commands.length - 16} more listed in the compiled brief`] : []),
+    "If this stage changes source, request each of these exact commands after your last file change, in addition to any narrower checks you choose. The stage cannot finish until every one has a fresh passing receipt for the final source; a narrower, substitute or earlier run does not count. Every command still passes ordinary policy and approval gates.",
     ""
   ];
 }
