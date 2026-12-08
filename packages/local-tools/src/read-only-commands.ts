@@ -120,3 +120,19 @@ export function testFlagVariantAllowed(commandLine: string, argv: readonly strin
   }
   return false;
 }
+
+const OBSERVATION_TOOLS = new Set(["cat", "ls", "grep", "rg", "test", "head", "tail", "wc"]);
+const GIT_OBSERVATIONS = new Set(["status", "diff", "show", "log", "rev-parse", "ls-files", "ls-tree", "cat-file", "check-attr", "check-ignore",
+  "for-each-ref", "describe", "merge-base", "version", "grep", "blame", "shortlog"]);
+
+/** True when a requested command could only have observed the checkout, had it run: a plain listing, file read,
+ * search or Git observation with no shell operators. Used to decide that refusing it loses information but
+ * leaves no required effect undone. It grants nothing; admission is decided elsewhere. */
+export function observationOnlyCommand(commandLine: string): boolean {
+  if (/[;&|<>`$(){}\n\r\\]/u.test(commandLine)) return false;
+  const argv = commandLine.trim().split(/\s+/u);
+  if (OBSERVATION_TOOLS.has(argv[0] ?? "")) return true;
+  if (argv[0] !== "git") return false;
+  const sub = argv[1] === "-C" ? argv.slice(3) : argv.slice(1);
+  return GIT_OBSERVATIONS.has(sub[0] ?? "") || (sub[0] === "submodule" && sub[1] === "status");
+}
