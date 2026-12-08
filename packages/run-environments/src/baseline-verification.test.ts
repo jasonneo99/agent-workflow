@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { compareWithBaseline, failedTestIds, failureFingerprint } from "./baseline-verification.js";
+import { compareWithBaseline, createFailureLineCollector, failedTestIds, failureFingerprint, mergeFailureLines } from "./baseline-verification.js";
 
 const nodeSpec = (failures: string[]) => [
   "▶ suite", ...failures.map(name => `  ✖ ${name} (1.2ms)`), "  ✔ passes (0.3ms)", "ℹ tests 3", `ℹ fail ${failures.length}`,
@@ -47,4 +47,20 @@ test("anything that cannot be compared exactly stays an item failure", () => {
 test("failure fingerprints ignore order", () => {
   assert.equal(failureFingerprint("npm test", ["b", "a"]), failureFingerprint("npm test", ["a", "b"]));
   assert.notEqual(failureFingerprint("npm test", ["a"]), failureFingerprint("npm run test", ["a"]));
+});
+
+test("the failure-line collector keeps every failing test line across chunk boundaries, and says when its own list overflowed", () => {
+  const collector = createFailureLineCollector(200);
+  collector.append("test_ok (tests.test_a.A.test_ok) ... ok\nERROR: test_git (tests.te");
+  collector.append("st_repo.RepoTests.test_git)\r\n" + "x".repeat(10_000) + "\n");
+  collector.append("FAIL: test_doc (tests.test_docs.DocTests.test_doc)");
+  const kept = collector.result();
+  assert.equal(kept.overflowed, false);
+  assert.deepEqual(failedTestIds(kept.text), ["tests.test_docs.DocTests.test_doc", "tests.test_repo.RepoTests.test_git"]);
+  const small = createFailureLineCollector(60);
+  for (let index = 0; index < 5; index++) small.append(`FAILED tests/test_${index}.py::test_case - boom\n`);
+  const overflowed = small.result();
+  assert.equal(overflowed.overflowed, true, "a list that no longer fits is reported, never silently shortened");
+  assert.deepEqual(mergeFailureLines(kept, overflowed).overflowed, true);
+  assert.equal(mergeFailureLines(kept, { text: "", overflowed: false }).text, kept.text);
 });
