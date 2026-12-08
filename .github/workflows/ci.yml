@@ -10,6 +10,27 @@ permissions:
   contents: read
 
 jobs:
+  bundle-trust:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted verification tooling
+        run: npm run build
+
+      - name: Verify signed archive trust and publication boundaries
+        run: node --import tsx --test packages/bundle-trust/src/index.test.ts packages/bundle-trust/src/stage.test.ts packages/bundle-trust/src/publish.test.ts
+
   validate:
     runs-on: ubuntu-24.04
     steps:
