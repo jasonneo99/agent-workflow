@@ -12,6 +12,7 @@ import {
 } from "./prompts.js";
 import type { ModelTier } from "./types.js";
 import { selectModelFromCatalog } from "./catalog.js";
+import { assertNoProviderRefusal } from "./provider-refusal.js";
 
 const OPENAI_AUTO_MODEL = "auto";
 
@@ -162,6 +163,7 @@ export class OpenAIProvider implements ModelProvider {
       }
     },input.abortSignal?{signal:input.abortSignal}:undefined);
 
+    assertNoProviderRefusal(response, "responses");
     const parsed = normalizeStageArtifact(extractJsonObject(response.output_text) as StageJsonArtifact);
 
     const usage = response.usage as typeof response.usage & { input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } };
@@ -216,6 +218,7 @@ export class OpenAIProvider implements ModelProvider {
       }
     });
 
+    assertNoProviderRefusal(response, "responses");
     const parsed = normalizeFileSummaryArtifact(extractJsonObject(response.output_text) as FileSummaryJsonArtifact);
     const summary = [
       parsed.summary,

@@ -14,6 +14,7 @@ import { selectModelFromCatalog } from "./catalog.js";
 import type { ModelTier } from "./types.js";
 import { logEgress, parseEgressUrl } from "./egress-log.js";
 import { classifyProviderFailure } from "./fallback.js";
+import { assertNoProviderRefusal } from "./provider-refusal.js";
 import { assertCompatibleEndpointAllowed, assertCompatibleDispatchAllowed } from "./dispatch-policy.js";
 
 const AUTO_MODEL = "auto";
@@ -125,6 +126,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
       });
       throw error;
     }
+    let refusal: unknown;
+    try { assertNoProviderRefusal(response, "chat"); } catch (error) { refusal = error; }
     const usage = response.usage as typeof response.usage & { prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } };
     logEgress({
       providerId: this.id,
@@ -135,8 +138,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
       promptTokens: usage?.prompt_tokens,
       completionTokens: usage?.completion_tokens,
       durationMs: Date.now() - egressStart,
+      ...(refusal ? { error: "refusal" } : {}),
     });
 
+    if (refusal) throw refusal;
     const parsed = normalizeStageArtifact(extractJsonObject(response.choices[0]?.message.content ?? "") as StageJsonArtifact);
 
     return { ...buildStageExecutionOutput(input, parsed, {
@@ -182,13 +187,15 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     let parsed: FileSummaryJsonArtifact;
     try {
+      assertNoProviderRefusal(response, "chat");
       parsed = normalizeFileSummaryArtifact(extractJsonObject(response.choices[0]?.message.content ?? "") as FileSummaryJsonArtifact);
       if (!parsed.summary.trim()) throw new Error("Missing summary.");
-    } catch {
+    } catch (error) {
       logEgress({ providerId: this.id, operation: "summary", model, host,
-        endpoint: endpoint + "/chat/completions", method: "POST", error: "invalid_output",
+        endpoint: endpoint + "/chat/completions", method: "POST", error: classifyProviderFailure(error).kind === "refusal" ? "refusal" : "invalid_output",
         durationMs: Date.now() - egressStart,
         promptTokens: response.usage?.prompt_tokens, completionTokens: response.usage?.completion_tokens });
+      if (classifyProviderFailure(error).kind === "refusal") throw error;
       throw Object.assign(new Error("Compatible provider returned an empty or invalid file summary."), {
         code: "PROVIDER_SUMMARY_INVALID", retryable: false
       });

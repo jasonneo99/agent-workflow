@@ -5,7 +5,7 @@ import path from "node:path";
 import type { ModelProvider, StageExecutionInput, StageExecutionOutput } from "./types.js";
 import { fitStageInputToBudget, largestStageInputSections, stageInputBudget, type StageInputBudgetResult } from "./input-budget.js";
 
-export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "unknown";
+export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "refusal" | "unknown";
 export interface ProviderFallbackCandidate { provider: string; model?: string; fleetApproved?: boolean; dataPolicy?: string; }
 export interface ProviderFallbackAttempt { provider: string; model?: string; attempt: number; attemptId: string; latencyMs?: number; outcome: "completed" | "failed" | "skipped"; failureKind?: ProviderFailureKind; reason?: string; }
 export interface ProviderFallbackPolicy { chains: Record<string, ProviderFallbackCandidate[]>; maxRetries: number; circuitFailureThreshold: number; circuitCooldownMs: number; allowQuotaFallback: boolean; }
@@ -34,6 +34,7 @@ export function classifyProviderFailure(error: unknown): ProviderExecutionError 
   const code = stringValue(candidate?.code ?? candidate?.error?.code ?? candidate?.error?.type).toLowerCase();
   const message = stringValue(candidate?.message ?? error).toLowerCase();
   const label = `${code} ${message}`;
+  if (["content_policy_violation", "content_filter", "safety_violation"].includes(code)) return new ProviderExecutionError("refusal", "Provider explicitly refused this request; operator review is required.", status, code);
   const codexDiagnostic = readCodexDiagnostic(candidate?.diagnostic);
   if (codexDiagnostic) {
     const kind = codexDiagnosticKind(codexDiagnostic.category);
@@ -189,7 +190,7 @@ export async function executeWithProviderFallback(input: {
     } catch (error) {
       const failure = classifyProviderFailure(error);
       attempts.push(attemptRecord(input.stageInput, candidate, 0, "failed", failure.kind, failure.message));
-      if (failure.kind === "authentication" || failure.kind === "configuration") throw attachAttempts(failure, attempts);
+      if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal") throw attachAttempts(failure, attempts);
       lastError = failure;
       continue;
     }
@@ -207,7 +208,7 @@ export async function executeWithProviderFallback(input: {
         const failure = classifyProviderFailure(error);
         attempts.push({ ...attemptRecord(input.stageInput, candidate, retry, "failed", failure.kind, failure.message), latencyMs: performance.now() - invocationStarted });
         lastError = failure;
-        if (failure.kind === "authentication" || failure.kind === "configuration") throw attachAttempts(failure, attempts);
+        if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal") throw attachAttempts(failure, attempts);
         const state = circuits.get(circuitKey) ?? { failures: 0 };
         // An unclassified failure gets one retry and counts toward this
         // host's circuit (the shared account-wide availability is unchanged).

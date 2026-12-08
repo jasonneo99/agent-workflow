@@ -1,5 +1,12 @@
 # Provider Matrix
 
+Explicit structured refusals from Responses and compatible chat providers hold
+the task for operator review. They are recorded separately from technical
+failures and do not trigger retries, outage circuits or another provider.
+Refusal text is not copied into receipts. Ordinary output prose is not used to
+infer a refusal. CLI adapters without structured refusal signals remain outside
+this qualification.
+
 Portable Agent Workflows keeps workflow and agent definitions provider-neutral. Runtime model behavior is selected by `DEFAULT_MODEL_PROVIDER`.
 
 The recommended cost-control path is `local` for an on-machine runtime such as
