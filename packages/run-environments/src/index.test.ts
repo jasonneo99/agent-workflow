@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { projectConfigSchema } from "../../agent-registry/src/schemas.js";
 import { executeAllowedCommand } from "../../local-tools/src/command-executor.js";
-import { dockerfileFor, ENVIRONMENT_COMMAND, planRunEnvironment, prepareRunEnvironment, runEnvironmentCommand, runProcess, selectEnvironment,
+import { dockerfileFor, SANDBOX_HOME, ENVIRONMENT_COMMAND, planRunEnvironment, prepareRunEnvironment, runEnvironmentCommand, runProcess, selectEnvironment,
   type ProcessResult, type ProcessRunner, type EnvironmentPlan } from "./index.js";
 import { environmentProfileSchema } from "./schema.js";
 import { testEvidence } from "./evidence.js";
@@ -212,6 +212,12 @@ test("fresh containers run dependency readiness before tests, retain evidence an
       assert.ok(args.includes("none")); assert.ok(args.includes("no-new-privileges"));
       assert.ok(!args.includes("--privileged")); assert.ok(!args.includes("--mount")); assert.ok(!args.includes("--volume"));
       assert.ok(args.includes(imageId));
+      // A private in-memory home lets npm/pip write caches; it is a tmpfs owned by the sandbox user, never a host path.
+      const tmpfs = args[args.indexOf("--tmpfs") + 1]!;
+      assert.match(tmpfs, new RegExp(`^${SANDBOX_HOME}:rw,nosuid,nodev,size=\\d+m,uid=10001,gid=10001,mode=0700$`, "u"));
+      assert.equal(args.filter(arg => arg === "--tmpfs").length, 1);
+      assert.ok(args.includes(`HOME=${SANDBOX_HOME}`));
+      assert.ok(!args.some(arg => arg.startsWith("HOME=/") && arg !== `HOME=${SANDBOX_HOME}`));
     }
     assert.equal(mock.calls.filter(args => args[3] === "rm").length, 2);
     const receipt = JSON.parse(await fs.readFile(result.environment.receiptPath!, "utf8"));

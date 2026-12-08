@@ -235,6 +235,11 @@ runner, while uncovered paths retain focused command inference.
   privileged mode, added capabilities or inherited host variables. CPU, memory,
   PID, time, source size, file count and captured output are bounded. The
   supervisor retains authority and rechecks it before each Docker operation.
+- Each command container gets `HOME=/tmp/agentflow-home`, a private in-memory
+  tmpfs owned by the sandbox user and sized to half the memory limit, so npm,
+  pip and similar tools can write their caches. It is discarded with the
+  container; nothing is written to the host. A profile `env` value for `HOME`
+  takes precedence.
 - Runtime execution has no network by default. Optional pinned test services
   share a new internal network with no published host ports. Profiles may supply
   literal test-only environment values. Host variables are never interpolated.

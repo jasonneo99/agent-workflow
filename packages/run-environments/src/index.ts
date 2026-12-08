@@ -234,6 +234,9 @@ async function freezeRuntime(directory: string, root: string, plan: EnvironmentP
   finally { await fs.unlink(temporary); }
 }
 
+/** Writable home for command containers: a per-container tmpfs owned by the sandbox user, never a host path. */
+export const SANDBOX_HOME = "/tmp/agentflow-home";
+
 export function dockerfileFor(plan: EnvironmentPlan): string {
   const lines = [`FROM ${plan.spec.image}`, "WORKDIR /workspace", "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1"];
   if (plan.spec.dependency_paths.length) lines.push("COPY dependencies/ /workspace/");
@@ -331,8 +334,11 @@ async function executeEnvironment(input: EnvironmentExecutionInput & ({operation
   const limits = ["--cpus", String(plan.spec.limits.cpus), "--memory", `${plan.spec.limits.memory_mb}m`, "--pids-limit", String(plan.spec.limits.pids),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--init", "--label", `io.agentflow.attempt=${attemptId}`];
   const create = async (imageId: string, args: string[], service = false, user = "10001:10001", env: Record<string, string> = {}, alias?: string) => {
-    const created = await invoke(["create", ...limits, "--network", network ?? "none", "--user", user,
-      ...(alias ? ["--network-alias", alias] : []), ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    // Command containers get a private, in-memory home so npm, pip and similar tools can write caches; it disappears with the container.
+    const home = service ? [] : ["--tmpfs", `${SANDBOX_HOME}:rw,nosuid,nodev,size=${Math.max(64, Math.floor(plan.spec.limits.memory_mb / 2))}m,uid=10001,gid=10001,mode=0700`];
+    const commandEnv = service ? env : { HOME: SANDBOX_HOME, ...env };
+    const created = await invoke(["create", ...limits, ...home, "--network", network ?? "none", "--user", user,
+      ...(alias ? ["--network-alias", alias] : []), ...Object.entries(commandEnv).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
       "--workdir", service ? "/" : "/workspace", ...(!service && args.length ? ["--entrypoint", args[0]!] : []),
       imageId, ...(service ? args : args.slice(1))]);
     successful(created, "Container creation failed");
