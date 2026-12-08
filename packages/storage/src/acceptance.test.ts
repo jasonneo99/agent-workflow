@@ -211,7 +211,7 @@ test("production supersession requires equivalent accepted completion before emi
   const replacementId = "00000000-0000-4000-8000-000000000002";
   const originalConnect = pg.Pool.prototype.connect;
   try {
-    for (const scenario of ["queued", "running", "failed", "blocked", "foreign", "task", "requirements", "unverified", "unfinished", "accepted"]) {
+    for (const scenario of ["queued", "running", "failed", "blocked", "foreign", "task", "requirements", "unverified", "unfinished", "pending-dispatch", "accepted"]) {
       const contract = { ...fixture(), originRunId: replacementId };
       const content = { commandLine: "npm test", exitCode: 0, timedOut: false, subjectHash: contract.subjectHash };
       const reference = { artifactUri: "db://synthetic/supersession-check", runId: replacementId, taskId: "verifier", stageId: "verify", kind: "command_output" as const,
@@ -227,6 +227,7 @@ test("production supersession requires equivalent accepted completion before emi
       const transaction: string[] = [];
       const query = async (sql: string, args: unknown[] = []) => {
         if (["begin", "commit", "rollback"].includes(sql)) transaction.push(sql);
+        if (sql.includes("provider_dispatch_observation") && sql.includes("truncated")) return { rows: [{ pending: scenario === "pending-dispatch", truncated: false }] };
         if (sql.includes("where id=any")) return { rows: [source, replacement] };
         if (sql.includes("as ready")) return { rows: [{ ready: scenario !== "unfinished" }] };
         if (sql.includes("select a.content")) return { rows: [{ content: { acceptanceContract: contract } }] };
@@ -245,7 +246,9 @@ test("production supersession requires equivalent accepted completion before emi
       };
       pg.Pool.prototype.connect = (async () => ({ query, release() {} })) as unknown as typeof originalConnect;
       const accepted = scenario === "accepted";
-      assert.equal(await supersedeWorkflowRun({ runId: sourceId, supersededBy: replacementId, actor: "synthetic-reviewer", reason: "Synthetic independent acceptance" }), accepted, scenario);
+      const supersede = () => supersedeWorkflowRun({ runId: sourceId, supersededBy: replacementId, actor: "synthetic-reviewer", reason: "Synthetic independent acceptance" });
+      if (scenario === "pending-dispatch") await assert.rejects(supersede, /unresolved provider dispatch/);
+      else assert.equal(await supersede(), accepted, scenario);
       assert.equal(receipts.length, accepted ? 1 : 0, scenario);
       assert.equal(transaction.at(-1), accepted ? "commit" : "rollback", scenario);
       assert.equal(JSON.stringify([source, replacement]), before, "Canonical history inputs remain unchanged");
