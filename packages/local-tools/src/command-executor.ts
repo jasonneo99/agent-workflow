@@ -11,6 +11,7 @@ import {assertFileReadAllowed} from './file-reader.js';
 import {assertReadOnlyProbeFiles,hardenedReadOnlyProbeArgv,readOnlyProbeAllowed,testFlagVariantAllowed} from './read-only-commands.js';
 import {verificationCommandMatches} from '../../run-environments/src/evidence.js';
 import { runEnvironmentCommand, selectEnvironment, type EnvironmentContext, type EnvironmentEvidence, type EnvironmentResult } from '../../run-environments/src/index.js';
+import { createFailureLineCollector, mergeFailureLines, type FailureLines } from '../../run-environments/src/baseline-verification.js';
 
 export interface CommandExecutionResult {
   commandLine: string;
@@ -22,6 +23,8 @@ export interface CommandExecutionResult {
   durationMs: number;
   timedOut: boolean;
   outputTruncated?:boolean;
+  /** Every failure line of the full streams, present only when output was truncated. */
+  failureLines?:FailureLines;
   verificationRecipe?:VerificationRecipeEvidence;
   environment?: EnvironmentEvidence;
 }
@@ -169,6 +172,7 @@ export async function executeAllowedCommand(input: {
     });
     const stdout = createBoundedOutputCapture(maxOutputChars);
     const stderr = createBoundedOutputCapture(maxOutputChars);
+    const failures = [createFailureLineCollector(), createFailureLineCollector()];
     let timedOut = false;
 
     const timeout = setTimeout(() => {
@@ -177,11 +181,15 @@ export async function executeAllowedCommand(input: {
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
-      stdout.append(chunk.toString("utf8"));
+      const text = chunk.toString("utf8");
+      stdout.append(text);
+      failures[0]!.append(text);
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr.append(chunk.toString("utf8"));
+      const text = chunk.toString("utf8");
+      stderr.append(text);
+      failures[1]!.append(text);
     });
 
     child.on("error", (error) => {
@@ -200,7 +208,7 @@ export async function executeAllowedCommand(input: {
         stderr: stderr.text(),
         durationMs: Date.now() - started,
         timedOut,
-        ...(stdout.truncated()||stderr.truncated()?{outputTruncated:true}:{})
+        ...(stdout.truncated()||stderr.truncated()?{outputTruncated:true,failureLines:mergeFailureLines(...failures.map(item=>item.result()))}:{})
       };
       const verificationRecipe=verificationRecipeEvidence(result,input.project.actions.verification_recipes);
       resolve({...result,...(verificationRecipe?{verificationRecipe}:{})});

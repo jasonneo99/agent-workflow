@@ -11,7 +11,7 @@
  * item never integrates without any passing behavioral evidence. */
 
 import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
-import { compareWithBaseline, failedTestIds, type BaselineComparison } from "../../run-environments/src/baseline-verification.js";
+import { compareWithBaseline, failedTestIds, isFailureLine, type BaselineComparison } from "../../run-environments/src/baseline-verification.js";
 import { normalizeActionText } from "./action-receipts.js";
 
 /** Only failure lines are kept, bounded, so continuations stay small. */
@@ -32,17 +32,21 @@ type ActionLike = { type?: string; commandLine?: string; exitCode?: number | nul
 
 export const sameCommand = (left: string, right: string) => normalizeActionText(left) === normalizeActionText(right);
 
-/** Lines that identify failing tests and where they live. */
-export function failureExcerpt(result: Pick<CommandExecutionResult, "stdout" | "stderr">): { excerpt: string; truncated: boolean } {
-  const lines = [result.stdout, result.stderr].filter(Boolean).join("\n").split(/\r?\n/u)
-    .filter(line => failedTestIds(line).length > 0 || /^\s*test at \S/u.test(line));
-  const excerpt = lines.join("\n");
-  return { excerpt: excerpt.slice(0, BASELINE_EXCERPT_LIMIT), truncated: excerpt.length > BASELINE_EXCERPT_LIMIT };
+/** Lines that identify failing tests and where they live. When the command's
+ * output was cut, they come from the failure lines kept across the full
+ * streams, so a long log still names every failing test. */
+export function failureExcerpt(result: Pick<CommandExecutionResult, "stdout" | "stderr" | "failureLines">): { excerpt: string; truncated: boolean } {
+  const source = result.failureLines ? result.failureLines.text : [result.stdout, result.stderr].filter(Boolean).join("\n");
+  const excerpt = source.split(/\r?\n/u).filter(isFailureLine).join("\n");
+  return { excerpt: excerpt.slice(0, BASELINE_EXCERPT_LIMIT), truncated: result.failureLines?.overflowed === true || excerpt.length > BASELINE_EXCERPT_LIMIT };
 }
+
+/** Cut output loses no failing test when every failure line was kept. */
+const failuresLost = (result: Pick<CommandExecutionResult, "outputTruncated" | "failureLines">) => result.outputTruncated === true && !result.failureLines;
 
 export function verificationBaselineObservation(result: CommandExecutionResult, artifactUri?: string): BaselineObservation {
   const { excerpt, truncated } = failureExcerpt(result);
-  return { commandLine: result.commandLine, exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: result.outputTruncated === true || truncated,
+  return { commandLine: result.commandLine, exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: failuresLost(result) || truncated,
     failedTests: failedTestIds(excerpt), failureExcerpt: excerpt, ...(artifactUri ? { artifactUri } : {}) };
 }
 
@@ -80,7 +84,7 @@ export function preWriteBaselineCommands(input: { deferredCommands: readonly str
  * failures block exactly as they would without one. */
 export function baselineObservationUnusable(observation: BaselineObservation): string | null {
   if (observation.timedOut) return "it timed out";
-  if (observation.outputTruncated) return "its output was truncated";
+  if (observation.outputTruncated) return "its output was truncated and its failing tests could not all be kept";
   if (observation.exitCode !== 0 && !observation.failedTests.length) return "its failing tests could not be identified";
   return null;
 }
@@ -115,7 +119,7 @@ export function compareCommandWithBaseline(baselines: readonly BaselineObservati
   if (!before) return undefined;
   const after = failureExcerpt(result);
   return compareWithBaseline({ baseline: { exitCode: before.exitCode, timedOut: before.timedOut, outputTruncated: before.outputTruncated, output: before.failureExcerpt },
-    candidate: { exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: result.outputTruncated === true || after.truncated, output: after.excerpt },
+    candidate: { exitCode: result.exitCode, timedOut: result.timedOut, outputTruncated: failuresLost(result) || after.truncated, output: after.excerpt },
     touchedFiles });
 }
 

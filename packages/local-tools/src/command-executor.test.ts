@@ -77,6 +77,21 @@ test("executed failing command retains final stdout and stderr summaries within 
   assert.ok(result.stdout.length <= 2000 && result.stderr.length <= 2000);
 });
 
+test("cut command output keeps every failing test line from the dropped middle", async () => {
+  const script = 'const out=[];for(let i=0;i<400;i++){out.push("noise ".repeat(20));if(i%100===50)out.push("FAIL: test_"+i+" (tests.test_m.M.test_"+i+")");}process.stdout.write(out.join("\\n")+"\\n");process.exitCode=1';
+  const result = await executeAllowedCommand({
+    commandLine: `${process.execPath} -e '${script}'`, cwd: process.cwd(),
+    project: { ...project, actions: { ...project.actions, allowed_commands: [`${process.execPath} *`] } }
+  });
+  assert.equal(result.outputTruncated, true);
+  assert.ok(!result.stdout.includes("test_150"), "the middle of the output was cut");
+  assert.deepEqual(result.failureLines?.text.split("\n"), [50, 150, 250, 350].map(i => `FAIL: test_${i} (tests.test_m.M.test_${i})`));
+  assert.equal(result.failureLines?.overflowed, false);
+  const short = await executeAllowedCommand({ commandLine: `${process.execPath} -e 'process.stdout.write("FAIL: test_a (t.T.test_a)\\n")'`, cwd: process.cwd(),
+    project: { ...project, actions: { ...project.actions, allowed_commands: [`${process.execPath} *`] } } });
+  assert.equal(short.failureLines, undefined, "uncut output already holds its failure lines");
+});
+
 const project = {
   actions: {
     allowed_commands: ["npm *", "python3 *"],

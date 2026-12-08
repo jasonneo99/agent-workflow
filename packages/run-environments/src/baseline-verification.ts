@@ -47,6 +47,44 @@ export function failedTestIds(output: string): string[] {
   return [...ids].filter(Boolean).sort();
 }
 
+/** A line that names a failing test or where it lives. */
+export function isFailureLine(line: string): boolean {
+  return failedTestIds(line).length > 0 || /^\s*test at \S/u.test(line);
+}
+
+/** Failure lines kept from a whole output stream, so a bounded capture that
+ * drops the middle of a long log still names every failing test. */
+export interface FailureLines { text: string; overflowed: boolean }
+export const FAILURE_LINE_LIMIT = 20_000;
+const PARTIAL_LINE_LIMIT = 4_096;
+
+export function createFailureLineCollector(limit = FAILURE_LINE_LIMIT): { append(chunk: string): void; result(): FailureLines } {
+  let partial = "", text = "", overflowed = false;
+  const keep = (raw: string) => {
+    const line = raw.replace(/\r$/u, "");
+    if (!isFailureLine(line)) return;
+    const next = text ? `${text}\n${line}` : line;
+    if (next.length > limit) overflowed = true; else text = next;
+  };
+  return {
+    append(chunk) {
+      const parts = (partial + chunk).split("\n");
+      // A line's start decides whether it names a test; an endless line keeps only its start.
+      partial = (parts.pop() ?? "").slice(0, PARTIAL_LINE_LIMIT);
+      for (const line of parts) keep(line);
+    },
+    result() {
+      if (partial) { keep(partial); partial = ""; }
+      return { text, overflowed };
+    }
+  };
+}
+
+/** Both streams' failure lines; overflowed when either stream's list did. */
+export function mergeFailureLines(...values: FailureLines[]): FailureLines {
+  return { text: values.map(value => value.text).filter(Boolean).join("\n"), overflowed: values.some(value => value.overflowed) };
+}
+
 function referencesFile(output: string, file: string): boolean {
   return file.length > 0 && output.includes(file);
 }

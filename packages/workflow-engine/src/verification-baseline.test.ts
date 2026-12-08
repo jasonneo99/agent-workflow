@@ -83,6 +83,24 @@ test("a baseline that timed out, was truncated or names no failing test falls ba
   }
 });
 
+test("cut output still gives a usable baseline when every failure line was kept across the full stream", () => {
+  const command = "python3 -m unittest discover -s tests";
+  const cut = "...[middle truncated]...\nRan 900 tests\nFAILED (errors=2)\n";
+  const kept = { text: "ERROR: test_git (tests.test_repo.RepoTests.test_git)\nFAIL: test_doc (tests.test_docs.DocTests.test_doc)", overflowed: false };
+  const before = verificationBaselineObservation({ ...result(command, 1, cut), outputTruncated: true, failureLines: kept });
+  assert.equal(baselineObservationUnusable(before), null);
+  assert.deepEqual(before.failedTests, ["tests.test_docs.DocTests.test_doc", "tests.test_repo.RepoTests.test_git"]);
+  const repeat = compareCommandWithBaseline([before], { ...result(command, 1, cut), outputTruncated: true, failureLines: kept }, ["tests/test_app.py"]);
+  assert.equal(repeat?.status, "preexisting-only");
+  const added = compareCommandWithBaseline([before], { ...result(command, 1, cut), outputTruncated: true,
+    failureLines: { text: `${kept.text}\nFAIL: test_new (tests.test_app.AppTests.test_new)`, overflowed: false } }, ["tests/test_app.py"]);
+  assert.equal(added?.status, "new-failures");
+  const overflowed = verificationBaselineObservation({ ...result(command, 1, cut), outputTruncated: true, failureLines: { ...kept, overflowed: true } });
+  assert.match(baselineObservationUnusable(overflowed)!, /truncated/u, "only an overflowed failure list makes the baseline unusable");
+  const lostCandidate = compareCommandWithBaseline([before], { ...result(command, 1, cut), outputTruncated: true }, []);
+  assert.equal(lostCandidate?.status, "unknown", "cut output without kept failure lines still cannot be compared");
+});
+
 test("an implement round that writes first baselines its required checks even when it did not request them", () => {
   const required = ["python3 -m unittest discover -s tests"];
   assert.deepEqual(preWriteBaselineCommands({ deferredCommands: [...[], ...required], declaredCommands: required, baselines: [], runWrites: 0, isVerification: () => true }), required);

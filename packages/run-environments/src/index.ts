@@ -9,6 +9,7 @@ import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js'
 import { ENVIRONMENT_COMMAND, runEnvironmentsSchema, type EnvironmentContext, type EnvironmentProfile } from "./schema.js";
 import { testEvidence, verificationCommandMatches, type TestEvidence } from "./evidence.js";
 import { assertExcludedSourceCoverage, EXCLUDED_SOURCE_SAMPLE } from "./source-coverage.js";
+import { createFailureLineCollector, mergeFailureLines, type FailureLines } from "./baseline-verification.js";
 import { checkedOutSubmoduleFiles } from "./submodules.js";
 
 export { environmentProfileSchema, runEnvironmentsSchema, ENVIRONMENT_COMMAND } from "./schema.js";
@@ -21,6 +22,8 @@ export interface ProcessResult {
   stderr: string;
   timedOut: boolean;
   outputTruncated?: boolean;
+  /** Every failure line of the full streams, present only when output was truncated. */
+  failureLines?: FailureLines;
   durationMs: number;
 }
 export type ProcessRunner = (argv: string[], options: { cwd: string; timeoutMs: number; maxOutputChars: number; env?: Record<string, string> }) => Promise<ProcessResult>;
@@ -463,17 +466,21 @@ export const runProcess: ProcessRunner = async (argv, options) => new Promise((r
   const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, shell: false, detached: process.platform !== "win32",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG ?? "C.UTF-8", ...options.env } });
   let stdout = "", stderr = "", timedOut = false, truncated = false;
-  const append = (value: string, chunk: Buffer) => {
-    const next = value + chunk.toString("utf8");
+  const failures = [createFailureLineCollector(), createFailureLineCollector()];
+  const append = (value: string, chunk: Buffer, stream: 0 | 1) => {
+    const text = chunk.toString("utf8");
+    failures[stream]!.append(text);
+    const next = value + text;
     if (next.length > options.maxOutputChars) truncated = true;
     return next.slice(0, options.maxOutputChars);
   };
-  child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
-  child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
+  child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk, 0); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk, 1); });
   const kill = (signal: NodeJS.Signals) => { try { if (process.platform === "win32") child.kill(signal); else if (child.pid) process.kill(-child.pid, signal); } catch { /* already exited */ } };
   let force: ReturnType<typeof setTimeout> | undefined;
   const timer = setTimeout(() => { timedOut = true; kill("SIGTERM"); force = setTimeout(() => kill("SIGKILL"), 2000); }, options.timeoutMs);
   child.on("error", error => { clearTimeout(timer); if (force) clearTimeout(force); reject(error); });
   child.on("close", (exitCode, signal) => { clearTimeout(timer); if (force) clearTimeout(force);
-    resolve({ exitCode, signal, stdout, stderr, timedOut, durationMs: Date.now() - started, ...(truncated ? { outputTruncated: true } : {}) }); });
+    resolve({ exitCode, signal, stdout, stderr, timedOut, durationMs: Date.now() - started,
+      ...(truncated ? { outputTruncated: true, failureLines: mergeFailureLines(...failures.map(item => item.result())) } : {}) }); });
 });

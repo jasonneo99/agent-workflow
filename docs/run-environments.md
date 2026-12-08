@@ -345,9 +345,13 @@ run's required checks: when its first round would write, those checks run once
 on the clean run workspace first, even if the round did not ask for them.
 The baseline keeps the failing tests' names and failure lines on the command's
 action result (`baselineObservation`). A failing baseline run does not count
-against the stage, because it precedes every write. A baseline that timed out,
-was truncated or names no failing test is recorded as
-`verification_baseline_unusable` and waives nothing.
+against the stage, because it precedes every write. When a command's output
+exceeds `max_output_chars` and its middle is cut, the runner still keeps every
+line that names a failing test from the full streams (`failureLines`, up to
+20,000 characters), locally and in containers, so a long log still gives an
+exact list. A baseline that timed out, names no failing test, or whose kept
+failure list itself overflowed is recorded as `verification_baseline_unusable`
+and waives nothing.
 
 A later failure of the same command is then classified:
 
@@ -363,8 +367,8 @@ A later failure of the same command is then classified:
   the touched files, passed for the current source. Without that passing
   evidence the item still blocks, and the reason says the failures pre-date it.
 - **Anything that cannot be compared exactly** (no baseline, timeouts,
-  truncated output, failures that cannot be identified by test name) stays the
-  item's failure.
+  cut output whose failure lines were not all kept, failures that cannot be
+  identified by test name) stays the item's failure.
 
 An item whose fix is already present, whose focused tests pass and which
 changes nothing therefore completes as a verified no-change result even when

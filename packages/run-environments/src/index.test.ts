@@ -388,5 +388,8 @@ test("process runner limits output and does not inherit host secrets", async () 
     assert.equal(result.stdout, "undefined");
     const bounded = await runProcess([process.execPath, "-e", "process.stdout.write('x'.repeat(10000))"], { cwd: os.tmpdir(), timeoutMs: 3000, maxOutputChars: 500 });
     assert.equal(bounded.stdout.length, 500); assert.equal(bounded.outputTruncated, true);
+    const failing = await runProcess([process.execPath, "-e", "process.stdout.write('x'.repeat(2000)+'\\nFAIL: test_late (tests.test_m.M.test_late)\\n')"], { cwd: os.tmpdir(), timeoutMs: 3000, maxOutputChars: 500 });
+    assert.equal(failing.outputTruncated, true); assert.ok(!failing.stdout.includes("test_late"));
+    assert.deepEqual(failing.failureLines, { text: "FAIL: test_late (tests.test_m.M.test_late)", overflowed: false }, "failure lines past the cap are kept");
   } finally { if (original === undefined) delete process.env.AGENTFLOW_TEST_SECRET; else process.env.AGENTFLOW_TEST_SECRET = original; }
 });
