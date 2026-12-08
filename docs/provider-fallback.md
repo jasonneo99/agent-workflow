@@ -82,6 +82,44 @@ fallback use, latency, and attempts. The same `StageExecutionInput` is reused fo
 every attempt, preserving the workflow task and downstream action idempotency
 boundary.
 
+## Pinned free/local dispatch qualification
+
+Operators can constrain a qualification worker with
+`AGENTFLOW_PROVIDER_DISPATCH_ALLOWLIST`, an array of exact compatible-provider,
+base URL and model rules. Leave it unset to preserve existing routing. An empty
+array denies every live provider; malformed or blank configuration fails closed.
+
+```env
+AGENTFLOW_PROVIDER_DISPATCH_ALLOWLIST=[{"provider":"local","baseURL":"http://localhost:11434/v1","models":["example-local-model"]},{"provider":"openrouter","baseURL":"https://openrouter.ai/api/v1","models":["example/model:free"]}]
+```
+
+These are neutral examples, not currently available or qualified models. Pin
+models and endpoints only after reviewing the processor and cost evidence.
+The setting makes no price, privacy or availability claim. A provider named
+`local` is not proof that its configured server is local.
+
+Factory construction rejects unlisted providers, including legacy quality
+fallbacks. Compatible adapters also check their endpoint before catalog access
+and their resolved model before stage or summary prompts. A tier setting,
+model override, automatic catalog choice, approved quota fallback or route
+receipt cannot widen the allowlist. Rules are reread for each dispatch, so a
+previously constructed adapter cannot retain a revoked rule. Endpoint rules
+must use HTTP(S), without credentials, query strings or fragments; model names
+must be exact, without wildcards. Pinned calls reject HTTP redirects. Native CLI and other adapters without this
+pinning contract are rejected while the setting is enabled. Mock execution
+remains available for deterministic checks.
+
+The setting is trusted operator configuration, not a model request field or an
+approval grant. Protect its environment and credentials separately. It does not
+confine hostile worker code, prove independent monitoring, install policy on
+running services, or promote a route. Qualify actual workers and their redacted
+dispatch receipts separately before acceptance.
+
+Compatible stage and summary calls record operation, requested model, recipient,
+usage and failure category without source bodies. Stage calls also record
+run/task/stage/workflow identity. SDK retries are disabled: the executor owns
+bounded stage retries, and a summary failure surfaces to its caller.
+
 ## Assistant client contract
 
 A compatible assistant calls the existing authenticated queue endpoint exactly

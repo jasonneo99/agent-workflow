@@ -10,6 +10,7 @@ import { NvidiaProvider } from "./nvidia.js";
 import { OpenAICompatibleProvider } from "./openai-compatible.js";
 import { OpenAIProvider } from "./openai.js";
 import { OpenRouterProvider } from "./openrouter.js";
+import { assertFactoryProviderAllowed } from "./dispatch-policy.js";
 import type { ModelProvider } from "./types.js";
 
 export * from "./local-routing-recommendations.js";
@@ -31,6 +32,8 @@ export function providerFromEnv(providerOverride?: string): ModelProvider {
   if (provider === "mock") {
     return new MockProvider();
   }
+
+  assertFactoryProviderAllowed(provider);
 
   if (provider === "openai") {
     return new OpenAIProvider();

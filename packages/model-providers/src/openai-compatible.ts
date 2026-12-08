@@ -14,6 +14,7 @@ import { selectModelFromCatalog } from "./catalog.js";
 import type { ModelTier } from "./types.js";
 import { logEgress, parseEgressUrl } from "./egress-log.js";
 import { classifyProviderFailure } from "./fallback.js";
+import { assertCompatibleEndpointAllowed, assertCompatibleDispatchAllowed } from "./dispatch-policy.js";
 
 const AUTO_MODEL = "auto";
 const compatibleCatalogCache = new Map<string, Promise<string[]>>();
@@ -34,6 +35,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       throw new Error(`${baseUrlEnv} is required when DEFAULT_MODEL_PROVIDER=${this.id}`);
     }
 
+    assertCompatibleEndpointAllowed(this.id, baseURL);
     this.baseURL = baseURL;
     this.modelEnv = input.modelEnv ?? "OPENAI_COMPATIBLE_MODEL";
     this.model = process.env[this.modelEnv] ?? input.defaultModel ?? process.env.OPENAI_COMPATIBLE_MODEL ?? process.env.OPENAI_MODEL ?? AUTO_MODEL;
@@ -84,6 +86,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
   async executeStage(input: StageExecutionInput): Promise<StageExecutionOutput> {
     const model = input.modelOverride ?? (await this.resolveModelForTier(input.modelTier)).model;
+    const pinnedDispatch = assertCompatibleDispatchAllowed(this.id, this.baseURL, model);
     const egressStart = Date.now();
     const { host, endpoint } = parseEgressUrl(this.baseURL);
     let response;
@@ -107,7 +110,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       response_format: { type: "json_object" },
       temperature: 0.2,
       ...(input.maxOutputTokens?{max_tokens:input.maxOutputTokens}:{})
-      },input.abortSignal?{signal:input.abortSignal}:undefined);
+      }, { ...(input.abortSignal ? { signal: input.abortSignal } : {}), ...(pinnedDispatch ? { fetchOptions: { redirect: "error" } } : {}) });
     } catch (error) {
       const failure = classifyProviderFailure(error);
       logEgress({
@@ -146,6 +149,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
   async summarizeFile(input: FileSummaryInput): Promise<FileSummaryOutput> {
     const { model } = await this.resolveModelForTier("fast");
+    const pinnedDispatch = assertCompatibleDispatchAllowed(this.id, this.baseURL, model);
     const egressStart = Date.now();
     const { host, endpoint } = parseEgressUrl(this.baseURL);
     let response;
@@ -168,7 +172,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ],
       response_format: { type: "json_object" },
       temperature: 0.1
-      });
+      }, pinnedDispatch ? { fetchOptions: { redirect: "error" } } : undefined);
     } catch (error) {
       const failure = classifyProviderFailure(error);
       logEgress({ providerId: this.id, operation: "summary", model, host,
@@ -224,10 +228,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
   }
 
   private async loadModelCatalog(): Promise<string[]> {
+    const pinnedDispatch = assertCompatibleEndpointAllowed(this.id, this.baseURL);
     const cacheKey = `${this.id}:${this.baseURL}:${this.modelEnv}`;
     let cached = compatibleCatalogCache.get(cacheKey);
     if (!cached) {
-      cached = this.client.models.list().then((models) =>
+      cached = this.client.models.list(pinnedDispatch ? { fetchOptions: { redirect: "error" } } : undefined).then((models) =>
         [...new Set(models.data.map((model) => model.id).filter(Boolean))].sort((a, b) => a.localeCompare(b))
       );
       compatibleCatalogCache.set(cacheKey, cached);
