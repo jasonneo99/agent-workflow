@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
-import { baselineBlockDetail, baselineObservationUnusable, compareCommandWithBaseline, failureLeftToBaselineGate, implementStageRecordsBaseline, unusableBaselineReceipt, failureExcerpt, hasVerificationBaseline, preWriteBaselineCommands, verificationBaselineObservation, verificationBaselines,
+import { preexistingFailureNotes, priorBaselineComparison, reusedBaselineVerdict, baselineBlockDetail, baselineObservationUnusable, compareCommandWithBaseline, failureLeftToBaselineGate, implementStageRecordsBaseline, unusableBaselineReceipt, failureExcerpt, hasVerificationBaseline, preWriteBaselineCommands, verificationBaselineObservation, verificationBaselines,
   waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 
 const result = (commandLine: string, exitCode: number, stdout = ""): CommandExecutionResult =>
@@ -121,4 +121,21 @@ test("only prepared source-changing executor stages baseline, and only baseline 
   const receipt = unusableBaselineReceipt("npm test", { ...before, timedOut: true }, "db://artifact/2");
   assert.equal(receipt.actionType, "verification_baseline_unusable");
   assert.match(receipt.summary, /timed out\); its later failures block as before/u);
+});
+
+test("a reused failing command keeps its pre-existing verdict, so the gate still waives it and the agent is told", () => {
+  const command = "npm test";
+  const before = verificationBaselineObservation(result(command, 1, "FAILED tests/test_old.py::test_flaky - boom\n"));
+  const comparison = compareCommandWithBaseline([before], result(command, 1, "FAILED tests/test_old.py::test_flaky - boom\n"), ["docs/a.md"]);
+  assert.equal(comparison?.status, "preexisting-only");
+  const earlier = [{ type: "local_command", commandLine: command, exitCode: 1, timedOut: false, baselineObservation: before },
+    { type: "local_command", commandLine: command, exitCode: 1, timedOut: false, verificationRecipe: { status: "failed" }, baselineComparison: comparison }];
+  assert.equal(priorBaselineComparison(earlier, "npm  test"), comparison);
+  const reused = { type: "local_command_reused", commandLine: command, exitCode: 1, timedOut: false, verificationRecipe: { status: "failed" }, ...reusedBaselineVerdict(earlier, command) };
+  const focused = { type: "local_command", commandLine: "node --test a.test.ts", exitCode: 0, timedOut: false, verificationRecipe: { status: "passed" } };
+  assert.ok(waivedVerificationCommands([...earlier, reused, focused]).has("npm test"), "the reused result does not undo the waiver");
+  const [note] = preexistingFailureNotes("implementation-agent", command, comparison);
+  assert.match(note!.summary, /already failed on the baseline.*not this item's/su);
+  assert.deepEqual(preexistingFailureNotes("implementation-agent", command, undefined), []);
+  assert.deepEqual(reusedBaselineVerdict([], command), {});
 });

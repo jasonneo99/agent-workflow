@@ -123,6 +123,29 @@ export function compareCommandWithBaseline(baselines: readonly BaselineObservati
     touchedFiles });
 }
 
+/** The baseline verdict of this command's latest execution in the stage (its continuation included), so a
+ * reused result keeps it for the completion gate and the agent. */
+export function priorBaselineComparison(actionResults: readonly unknown[], commandLine: string): BaselineComparison | undefined {
+  for (let index = actionResults.length - 1; index >= 0; index--) {
+    const action = actionResults[index] as ActionLike | null;
+    if (action && typeof action === "object" && action.type === "local_command" && typeof action.commandLine === "string" && sameCommand(action.commandLine, commandLine))
+      return action.baselineComparison;
+  }
+  return undefined;
+}
+
+export const reusedBaselineVerdict = (actionResults: readonly unknown[], commandLine: string): { baselineComparison?: BaselineComparison } => {
+  const baselineComparison = priorBaselineComparison(actionResults, commandLine);
+  return baselineComparison ? { baselineComparison } : {};
+};
+
+/** What the agent is told when every failure of a command pre-dates the item. */
+export function preexistingFailureNotes(agentId: string, commandLine: string, comparison: BaselineComparison | undefined) {
+  if (comparison?.status !== "preexisting-only") return [];
+  return [{ agentId, actionType: "preexisting_test_failures",
+    summary: `Command ${commandLine} failed, but ${comparison.reason} These failures are not this item's: do not try to fix them, and do not rerun the command to get a pass. The completion gate waives them when a focused check for the touched files passes.` }];
+}
+
 function latestByCommand(actionResults: readonly unknown[]): Map<string, ActionLike> {
   const latest = new Map<string, ActionLike>();
   for (const value of actionResults) {
