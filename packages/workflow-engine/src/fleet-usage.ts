@@ -21,7 +21,9 @@ export async function recordDirectProviderUsage(input: DirectUsageInput): Promis
   }
   const usage = normalizeUsage(input.output?.usage);
   const pricing = modelPricingFromEnv();
-  const receipts = input.attempts.filter((attempt) => attempt.outcome !== "skipped").map((attempt, index): FleetUsageReceipt => {
+  const dispatched = input.attempts.map((attempt, index) => ({ attempt, index })).filter(({ attempt }) => attempt.outcome !== "skipped");
+  const lastDispatchedIndex = dispatched.at(-1)?.index;
+  const receipts = dispatched.map(({ attempt, index }): FleetUsageReceipt => {
     const measured = index === completedIndex && Boolean(input.output?.usage);
     const measuredUsage = measured ? usage : emptyUsage();
     const model = attempt.model ?? (measured && typeof input.output?.artifact?.model === "string" ? input.output.artifact.model : undefined);
@@ -39,7 +41,7 @@ export async function recordDirectProviderUsage(input: DirectUsageInput): Promis
       ...(model ? { model } : {}),
       ...measuredUsage,
       ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }),
-      latencyMs: attempt.latencyMs ?? (index === completedIndex || index === input.attempts.length - 1 ? input.latencyMs : 0),
+      latencyMs: attempt.latencyMs ?? (index === completedIndex || index === lastDispatchedIndex ? input.latencyMs : 0),
       status: attempt.outcome === "completed" ? "completed" : "failed",
       requestHash: createHash("sha256").update(attempt.attemptId).update(input.stage.runId).update(input.stage.taskId).digest("hex")
     };
@@ -50,7 +52,7 @@ export async function recordDirectProviderUsage(input: DirectUsageInput): Promis
 function normalizeUsage(usage: StageExecutionOutput["usage"]): Pick<FleetUsageReceipt, "inputTokens" | "cachedInputTokens" | "reasoningTokens" | "outputTokens" | "totalTokens"> {
   const inputTokens = finiteToken(usage?.inputTokens);
   const outputTokens = finiteToken(usage?.outputTokens);
-  return { inputTokens, cachedInputTokens: 0, reasoningTokens: 0, outputTokens, totalTokens: finiteToken(usage?.totalTokens) || inputTokens + outputTokens };
+  return { inputTokens, cachedInputTokens: finiteToken(usage?.cachedInputTokens), reasoningTokens: finiteToken(usage?.reasoningTokens), outputTokens, totalTokens: finiteToken(usage?.totalTokens) || inputTokens + outputTokens };
 }
 
 function emptyUsage(): ReturnType<typeof normalizeUsage> { return { inputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, outputTokens: 0, totalTokens: 0 }; }
