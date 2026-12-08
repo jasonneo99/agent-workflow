@@ -232,7 +232,7 @@ export async function admitManagedGitCommand(input:{commandLine:string;cwd:strin
   const grepObservation=argv[1]==='grep',submoduleStatus=argv[1]==='submodule'&&argv[2]==='status';
   const managedGitRead=hashObservation||grepObservation||submoduleStatus||['status','diff','show','log','rev-parse','ls-files','ls-tree','cat-file','check-attr','check-ignore','for-each-ref','describe','merge-base','version'].includes(argv[1]??'')||isPreparedDiffTreeObservation(argv);
   if(grepObservation&&argv.slice(2).some(argument=>/^(?:--open-files-in-pager|--ext-grep|--file|-f)(?:=|$)/u.test(argument)||/^-[^-]*[Of]/u.test(argument)))throw Error('Prepared Git grep cannot open files in a pager or editor or read patterns from a file.');
-  if(!managedGitRead)throw Error('Source-control mutations are owned by the prepared runtime, not model-requested commands.');
+  if(!managedGitRead)throw Error('Source-control mutations are owned by the prepared runtime, not model-requested commands. Do not request them again: the runtime checks out submodules and stages, commits and integrates the run\'s file writes itself.');
   if(argv.some(argument=>/^(?:--no-index|--ext-diff|--textconv|--filters|--output)(?:=|$)/u.test(argument)||argument.startsWith('../')||argument.includes('/../')||(path.isAbsolute(argument)&&!path.resolve(argument).startsWith(path.resolve(input.cwd)+path.sep))))throw Error('Prepared Git observations cannot escape the owning checkout or invoke external tools.');
   if(hashObservation) {
     if(containsShellMetacharacters(commandLine)||argv.length<3||argv.length>258)throw Error('Prepared Git hash-object requires bounded relative source file paths only.');
