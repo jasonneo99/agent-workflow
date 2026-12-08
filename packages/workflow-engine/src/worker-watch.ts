@@ -29,6 +29,7 @@ export async function runWorkerWatchLoop(
     if (providerIds && input.recoverProvider) {
       const cooldownMs = Math.max(1_000, input.providerRecoveryCooldownMs ?? 60_000);
       for (const [providerId, quarantinedAt] of quarantinedProviders) {
+        if (input.shouldStop()) break;
         if (Date.now() - quarantinedAt < cooldownMs) continue;
         if (await input.recoverProvider(providerId)) {
           quarantinedProviders.delete(providerId);
@@ -38,6 +39,7 @@ export async function runWorkerWatchLoop(
         }
       }
     }
+    if (input.shouldStop()) break;
     const result = await runContinuouslyReplenishedBatch(input, runOnce, {
       providerIds: providerIds ? [...providerIds] : undefined,
       unavailableProjectRootUris
@@ -51,6 +53,7 @@ export async function runWorkerWatchLoop(
       result.quarantinedProviderIds = [...quarantinedProviders.keys()];
     }
     await input.onTick(result);
+    if (input.shouldStop()) break;
     if (input.waitForWake) await input.waitForWake(input.intervalMs);
     else await new Promise((resolve) => setTimeout(resolve, input.intervalMs));
   }

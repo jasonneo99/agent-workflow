@@ -10600,10 +10600,12 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
       let lastExecutionCapabilityProbeAt=0;
       let executionCapabilityProbeRefresh:Promise<void>|null=null;
       const refreshExecutionCapabilityProbes=async(force=false):Promise<void>=>{
+        if(stop)return;
         if(!force&&Date.now()-lastExecutionCapabilityProbeAt<executionCapabilityProbeIntervalMs)return;
         if(executionCapabilityProbeRefresh)return executionCapabilityProbeRefresh;
         executionCapabilityProbeRefresh=(async()=>{
           const runtimeMetadata=await ctx.runtimeVersionMetadata;
+          if(stop)return;
           const next=(await probeCommandExecutionCapabilities()).map(probe=>({...probe,runtimeVersion:runtimeMetadata.runtimeVersion}));
           executionCapabilityProbes=next;
           lastExecutionCapabilityProbeAt=Date.now();
@@ -10672,8 +10674,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
 
       await writeHeartbeat("starting");
       await refreshExecutionCapabilityProbes(true);
-      capabilities = await probeWorkerProviderCapabilities();
-      await writeHeartbeat("running");
+      if(!stop)capabilities = await probeWorkerProviderCapabilities();
+      await writeHeartbeat(stop ? "stopping" : "running");
       console.log(`Worker watching. id=${workerId} limit=${limit} concurrency=${concurrency} perProjectConcurrency=${perProjectConcurrency} project=${projectRootUri ?? "all"} intervalMs=${intervalMs} leaseSeconds=${leaseSeconds} heartbeat=${heartbeatFile}`);
       const activeHeartbeatTimer = setInterval(() => {
         void writeHeartbeat(stop ? "stopping" : "running", latestTick, false).catch((error) => {
