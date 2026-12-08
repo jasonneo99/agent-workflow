@@ -788,7 +788,7 @@ export function renderWorkflowNetworkHtml(report: DashboardWorkflowGraphReport, 
       className: `handoff handoff-${handoff.status}`,
       handoffId: handoff.id,
       status: handoff.status,
-      title: `${handoff.senderAgentId} → ${handoff.receiverAgentId}; ${handoff.status}; ${handoff.transferredArtifacts.length} artifact(s); ${handoff.events.filter((event) => event.status === "retrying").length} retry event(s)${duration === null ? "" : `; ${duration}ms`}`
+      title: `${handoff.senderAgentId} → ${handoff.receiverAgentId}; handoff ${handoff.status}${handoff.status === "accepted" ? " (receiver acknowledged)" : ""}; deliverable acceptance unverified in this view; ${handoff.transferredArtifacts.length} artifact(s); ${handoff.events.filter((event) => event.status === "retrying").length} retry event(s)${duration === null ? "" : `; ${duration}ms`}`
     });
   }
 
@@ -989,6 +989,7 @@ export function renderWorkflowNetworkHtml(report: DashboardWorkflowGraphReport, 
     </div>
     <div class="network-legend">${legend}<span><i class="legend-stage"></i>stage</span><span><i class="legend-workflow"></i>workflow</span><span><i class="legend-health-completed"></i>stage completed</span><span><i class="legend-health-failed"></i>stage failed</span><span><i class="legend-health-active"></i>stage queued/running</span><span class="legend-note">circle size = incoming requests</span>${runLegend}</div>
     <p class="network-health-summary">${escapeHtml(stageHealthSummary)}</p>
+    ${report.handoffPackets.length ? '<p class="network-health-summary">Handoff status tracks transfer between agents. “Accepted” means the receiver acknowledged the handoff. Deliverable acceptance is unverified in this view.</p>' : ""}
     ${explainer}
     <script>
       (() => {
