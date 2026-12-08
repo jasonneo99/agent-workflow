@@ -465,6 +465,7 @@ export type DashboardTuningOverlayStatus = {
 };
 
 export type DashboardWorkflowGraphReport = WorkflowGraphReport & {
+  pendingApprovalCounts?: import("../dashboard/graph-approvals.js").GraphPendingApprovalCount[];
   handoffPackets: Awaited<ReturnType<typeof listWorkflowHandoffs>>;
   runs: DashboardWorkflowGraphRun[];
   liveStageRuns: DashboardWorkflowStageRun[];

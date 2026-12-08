@@ -626,11 +626,19 @@ export function renderWorkflowGraphDashboardHtml(report: DashboardWorkflowGraphR
       </div>
     </section>
     ${visual}
+    ${renderGraphPendingApprovalsHtml(report)}
     ${renderRecentGraphExportsHtml(report.recentGraphExports, projectValue)}
     ${renderFocusedStageRunsHtml(report, projectValue, clearStageHref)}
     <section class="panel"><h2>Stage Matrix</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Stage</th><th>Agent</th><th>Pattern</th><th>Subagents</th><th>Tokens</th><th>Approval</th><th>Policy</th></tr></thead><tbody>${stageRows}</tbody></table></div></section>
     <section class="panel"><h2>Mermaid</h2><pre>${escapeHtml(report.mermaid)}</pre></section>
   </main></body></html>`;
+}
+
+export function renderGraphPendingApprovalsHtml(report: Pick<DashboardWorkflowGraphReport, "runs" | "pendingApprovalCounts">): string {
+  if (!report.runs.length) return "";
+  const counts = new Map(report.pendingApprovalCounts?.map(row => [row.runId, row.count]));
+  const rows = report.runs.map(run => `<tr><td><a href="/run?id=${encodeURIComponent(run.id)}">${escapeHtml(run.id)}</a></td><td>${escapeHtml(run.status)}</td><td>${counts.get(run.id) === null || counts.get(run.id) === undefined ? "Unavailable" : formatNumber(counts.get(run.id)!)}</td></tr>`).join("");
+  return `<section class="panel"><h2>Pending approvals</h2><p class="muted">Current pending action approvals for the displayed runs. Policy approval requirements and handoff acknowledgment are separate. Counts are a snapshot; open a run for details.</p><div class="table-wrap"><table><thead><tr><th>Run</th><th>Run status</th><th>Pending approvals</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 export function renderWorkflowMindMapHtml(report: WorkflowGraphReport, stages: WorkflowGraphReport["stages"]): string {

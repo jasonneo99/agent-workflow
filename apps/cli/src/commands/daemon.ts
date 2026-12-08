@@ -1,4 +1,6 @@
 import {inspectRuntimeSupervision, type RuntimeSupervision} from '../dashboard/runtime-supervision.js';
+import { loadGraphPendingApprovals } from "../dashboard/graph-approvals.js";
+import { countActionApprovals } from "../../../../packages/storage/src/action-approvals.js";
 import { renderTrainingProposalsHtml, loadTrainingProposalEvaluationViews, renderCandidateComparisonsHtml, renderLearningDashboardHtml, loadAgentImprovementPendingSummary, renderFeedbackBulkReviewHtml, renderFeedbackInboxHtml, writeLearningSettings } from "../dashboard/pages/learning/view.js";
 import { renderWorkflowGraphDashboardHtml, normalizeDashboardGraphPreset, listDashboardGraphHandoffExports, isFocusedStageVerificationRun, isFocusedStageFixRun, dashboardWorkflowGraphRunFromStorage, dashboardRunMatchesStatus, renderDashboardGraphHandoffView, loadDashboardGraphHandoffView } from "../dashboard/pages/workflow-graph/view.js";
 import { renderReadinessGroup, renderSharedStatePlaneProofPanel, renderPrimaryStatePlaneOperatorPanel, renderOfflineFallbackPanel, renderPostMergeEvidencePanel, renderServerRequestAuditPanel, renderServerApprovalActionPlanPanel, renderServerMutationControlsPanel, renderServerAuthHardeningPanel, renderBackupRestoreHtml, loadBackupRestoreReport, renderArtifactLifecycleHtml, serverOrchestrationStatusIsTerminal, loadServerOrchestrationStatus, buildServerRequestBodyErrorAuditEvent, loadServerHighRiskApprovalInbox, loadServerRoadmapSnapshot, buildSharedStatePlaneProof } from "../dashboard/pages/server/view.js";
@@ -5393,7 +5395,8 @@ export function registerDaemonCommands(program: Command, ctx: CliContext): void 
     } catch (error) {
       runWarnings.push(`Graph presets unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return { ...report, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
+    const pendingApprovalCounts = await loadGraphPendingApprovals(runs.map(run => run.id), countActionApprovals);
+    return { ...report, pendingApprovalCounts, handoffPackets: handoffs, runs, liveStageRuns, runScope, runStatusFilter, runWarnings, stageHealth, focusedStageId, focusedStageRuns, focusedStageFixRuns, focusedStageVerificationRuns, recentGraphExports, graphPresets };
   }
 
   async function loadDockerMonitorStatus(): Promise<RuntimeMonitorReport["docker"]> {
