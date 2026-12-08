@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProvider, StageExecutionInput, StageExecutionOutput } from "./types.js";
+import { fitStageInputToBudget, largestStageInputSections, stageInputBudget, type StageInputBudgetResult } from "./input-budget.js";
 
 export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "unknown";
 export interface ProviderFallbackCandidate { provider: string; model?: string; fleetApproved?: boolean; dataPolicy?: string; }
@@ -78,9 +79,6 @@ export function providerInputCharacterLimit(): number {
   return boundedInteger(process.env.AGENTFLOW_PROVIDER_MAX_INPUT_CHARS, 1_000_000, 10_000, 20_000_000);
 }
 
-function serializedInputSize(input: StageExecutionInput): number {
-  try { return JSON.stringify(input, (key, value) => key === "abortSignal" ? undefined : value)?.length ?? 0; } catch { return 0; }
-}
 
 const codexDiagnosticCategories = new Set(["spawn_unavailable", "timeout", "output_limit", "authentication", "account_quota", "rate_limited", "model_unavailable", "configuration", "transport", "service_unavailable", "schema_or_usage", "process_exit"]);
 
@@ -126,7 +124,10 @@ export async function executeWithProviderFallback(input: {
   providerId: string;
   stageInput: StageExecutionInput;
   policy?: ProviderFallbackPolicy;
-  providerFactory: (providerId: string) => ModelProvider;
+  /** A factory may carry onInputTrimmed so every call made with it receipts trimming without per-call wiring. */
+  providerFactory: ((providerId: string) => ModelProvider) & { onInputTrimmed?: (result: StageInputBudgetResult) => Promise<void> | void };
+  /** Called before any provider sees an input that had to be trimmed, so the caller can record a receipt. */
+  onInputTrimmed?: (result: StageInputBudgetResult) => Promise<void> | void;
   now?: () => number;
   delay?: (ms: number) => Promise<void>;
   circuitStatePath?: string | null;
@@ -141,13 +142,20 @@ export async function executeWithProviderFallback(input: {
   const candidates = uniqueCandidates([{ provider: input.providerId,model:input.stageInput.modelOverride }, ...(policy.chains[input.providerId] ?? policy.chains["*"] ?? [])]);
   const attempts: ProviderFallbackAttempt[] = [];
   let lastError: ProviderExecutionError | undefined;
-  // Oversized input fails before any provider call: retrying or falling back
-  // cannot help, and the owner needs to know what to shrink.
+  // Re-fetchable and historical context is trimmed to the stage budget first; an input that still
+  // does not fit fails before any provider call, naming what to shrink.
   const inputLimit = providerInputCharacterLimit();
-  const inputSize = serializedInputSize(input.stageInput);
+  const fitted = fitStageInputToBudget(input.stageInput, stageInputBudget(inputLimit));
+  if (fitted.trims.length) {
+    input = { ...input, stageInput: fitted.input };
+    await (input.onInputTrimmed ?? input.providerFactory.onInputTrimmed)?.(fitted);
+  }
+  const inputSize = fitted.afterChars;
   if (inputSize > inputLimit) {
-    const failure = new ProviderExecutionError("input_too_large", `Stage input is ${inputSize} characters, over the ${inputLimit}-character provider input limit; `
-      + "narrow the task or its source scope, or raise AGENTFLOW_PROVIDER_MAX_INPUT_CHARS on this host. No provider was called.");
+    const largest = largestStageInputSections(input.stageInput).map((section) => `${section.section} ${section.chars}`).join(", ");
+    const failure = new ProviderExecutionError("input_too_large", `Stage input is ${inputSize} characters, over the ${inputLimit}-character provider input limit `
+      + `after trimming ${fitted.beforeChars - inputSize} characters of re-fetchable context; largest sections: ${largest}. `
+      + "Narrow the task or its source scope, or raise AGENTFLOW_PROVIDER_MAX_INPUT_CHARS on this host. No provider was called.");
     throw attachAttempts(failure, [attemptRecord(input.stageInput, candidates[0]!, 0, "skipped", "input_too_large", failure.message)]);
   }
 

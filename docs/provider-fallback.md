@@ -22,9 +22,21 @@ underlying error (`Provider execution failed. Detail: ...`, at most 300
 characters, with credentials, tokens, long secrets, emails and host paths
 removed) so the receipt says what went wrong.
 
-Stage input larger than `AGENTFLOW_PROVIDER_MAX_INPUT_CHARS` characters of
-serialized input (default 1,000,000) fails as `input_too_large` before any
-provider is called. It is not retried or routed; narrow the task or source scope.
+Before any provider call, stage input is fitted to a budget of
+`AGENTFLOW_STAGE_INPUT_BUDGET_CHARS` characters (default 90% of the provider
+limit). Only re-fetchable or historical context is shortened, in this order:
+earlier copies or ranges of a file that was read again later, the largest older
+file reads, full prior-stage artifacts (their summaries stay), memory context,
+older receipts, and last the most recent file reads. Shortened reads are
+replaced by a note telling the agent to read the file again if it still needs
+it. The task, agent prompt, stage goal, compiled brief, project policy,
+acceptance contract and required verification commands are never changed. Each
+trim is recorded as a `stage_input_trimmed` receipt with its sections and sizes.
+
+Stage input still larger than `AGENTFLOW_PROVIDER_MAX_INPUT_CHARS` characters of
+serialized input (default 1,000,000) after trimming fails as `input_too_large`
+before any provider is called, naming its largest sections. It is not retried or
+routed; narrow the task or source scope.
 
 The dashboard's built-in worker ("process" and run-and-watch actions) applies
 the same provider readiness check as the supervised worker: it only routes to

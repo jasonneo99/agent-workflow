@@ -34,7 +34,7 @@ import { assertRepairCommitEnabled, createRepairCheckpoint, createCurrentRevisio
 import {prepareTaskExecution,literalScopeVerificationCommands,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
 import {integratePreparedSource} from './source-integration.js';
 import { commandDelta, commandFailureDelta, type StateDelta } from "../../model-providers/src/state-deltas.js";
-import { classifyProviderFailure, executeWithProviderFallback, providerFallbackPolicyFromEnv, ProviderExecutionError, providerFromEnv, type ProviderFallbackAttempt } from "../../model-providers/src/index.js";
+import { classifyProviderFailure, executeWithProviderFallback, providerFallbackPolicyFromEnv, ProviderExecutionError, providerFromEnv, type ProviderFallbackAttempt, type StageInputBudgetResult } from "../../model-providers/src/index.js";
 import { retainedVerificationEvidence, scoreStageOutput, unfulfilledCompletionReason, verificationCompletionReason, type RuntimeCompletionEvidence } from "../../model-providers/src/quality.js";
 import {legacyNoChangeSourceBinding,verifyLegacyNoChangeRecovery} from './legacy-no-change-proof.js';
 import { selectModelRoute } from "../../model-providers/src/routing.js";
@@ -357,12 +357,18 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       const configuredFallbackPolicy = providerFallbackPolicyFromEnv();
       const fallbackPolicy = strictProviderIds === undefined ? configuredFallbackPolicy : { ...configuredFallbackPolicy, chains: {} };
       const guardProviderCalls=createProviderCallGuard(fallbackPolicy);
-      const guardedProviderFactory = (providerId: string) => {
+      const guardedProviderFactory = Object.assign((providerId: string) => {
         if (strictProviderIds !== undefined && !strictProviderIds.has(providerId)) {
           throw new Error(`Provider ${providerId} is outside the worker's strict authorization`);
         }
         return guardProviderCalls(providerWithInfluence(providerFromEnv(providerId)));
-      };
+      }, {
+        // Every provider call of this stage goes through this factory, so trimming is receipted here once.
+        onInputTrimmed: async (fitted: StageInputBudgetResult) => { await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId,
+          actionType: "stage_input_trimmed", target: task.stageId,
+          summary: `Trimmed ${fitted.beforeChars - fitted.afterChars} characters of re-fetchable context (${fitted.trims.length} section(s)) to fit the ${fitted.budget}-character stage input budget; now ${fitted.afterChars} characters.`,
+          artifactKind: "stage_input_budget", artifactContent: { budget: fitted.budget, beforeChars: fitted.beforeChars, afterChars: fitted.afterChars, trims: fitted.trims } }); }
+      });
       let guideAssignmentForStage=options?.guidePlane?.enabled?(options.guidePlane.assignment??guideAssignment(task.runId,task.workflowId,options.guidePlane.sampleRate)):null;
       if(guideAssignmentForStage){
         const guideReadiness=await queuePartnerGuideActorReadiness(task.runId).catch(()=>({ready:false,reason:'guide-registry-unavailable' as const,expectedFingerprint:null,actualFingerprint:null,registryUpdatedAt:null,authority:'readiness-only' as const}));

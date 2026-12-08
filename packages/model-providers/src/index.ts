@@ -14,6 +14,7 @@ import type { ModelProvider } from "./types.js";
 
 export * from "./local-routing-recommendations.js";
 export * from "./fallback.js";
+export * from "./input-budget.js";
 export * from "./adaptive-evidence.js";
 export * from "./egress-log.js";
 
