@@ -1,4 +1,5 @@
 import type {Client} from 'pg';
+import {assertProviderDispatchRecoveryAllowed} from './provider-dispatch-recovery.js';
 
 export class PartnerManagedRunRecoveryError extends Error {
  constructor(operation:'replay'|'resume'|'dismiss'|'reinstate'|'supersede'){
@@ -32,6 +33,7 @@ export async function assertGenericRunRecoveryAllowed(c:Pick<Client,'query'>,run
    and a.content->>'familyId'=l.project_id::text||':'||l.run_set_id::text)
  or (select count(*) from bounded)>=1001 limit 1`,[runId])).rowCount;
  if(protectedRun)throw new PartnerManagedRunRecoveryError(operation);
+ if(operation!=='dismiss')await assertProviderDispatchRecoveryAllowed(c,runId);
 }
 
 /** True when generic lifecycle commands (dismiss, resume, …) are refused for

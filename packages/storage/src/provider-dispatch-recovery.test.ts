@@ -10,7 +10,9 @@ import {loadAgentRecords} from '../../agent-registry/src/loaders.js';
 import {projectConfigSchema,workflowSchema} from '../../agent-registry/src/schemas.js';
 import {canonicalJsonHash} from '../../policy-engine/src/index.js';
 import {runWorkerOnce} from '../../workflow-engine/src/executor.js';
-import {unresolvedProviderDispatches} from './provider-dispatch-recovery.js';
+import {unresolvedProviderDispatches,assertProviderDispatchRecoveryAllowed} from './provider-dispatch-recovery.js';
+import {assertGenericRunRecoveryAllowed} from './managed-run-recovery.js';
+import {replayWorkflowRun} from './postgres.js';
 
 test('restart holds an unresolved dispatch before a second call without quarantining its provider',async()=>{
  assert.match(new URL(databaseUrl()).pathname,/^\/agentflow_suite_test_[a-f0-9]{32}$/u);
@@ -46,5 +48,33 @@ test('restart holds an unresolved dispatch before a second call without quaranti
   assert.equal(state.status,'blocked');
   const starts=await withClient(async client=>(await client.query("select count(*)::int count from action_receipts where run_id=$1 and action_type='provider_dispatch_observation' and metadata->>'phase'='dispatching'",[old.runId])).rows[0].count);
   assert.equal(starts,3,'No provider dispatch followed the unresolved start');
+  for(const operation of ['replay','resume','reinstate','supersede'] as const){
+   await withClient(client=>assert.rejects(assertGenericRunRecoveryAllowed(client,old.runId,operation),/unresolved provider dispatch/iu));
+  }
+  await withClient(client=>assertGenericRunRecoveryAllowed(client,old.runId,'dismiss'));
+  const before=await withClient(async client=>(await client.query('select id,status,replacement_run_id from workflow_runs where project_id=(select project_id from workflow_runs where id=$1) order by id',[old.runId])).rows);
+  assert.equal(before.length,1);
+  await assert.rejects(replayWorkflowRun({sourceRunId:old.runId,actor:'synthetic-operator',reason:'Synthetic fresh replay',preserveCompletedCheckpoints:false}),/unresolved provider dispatch/iu);
+  const after=await withClient(async client=>(await client.query('select id,status,replacement_run_id from workflow_runs where project_id=(select project_id from workflow_runs where id=$1) order by id',[old.runId])).rows);
+  assert.deepEqual(after,before,'Refused replay preserves original history and creates no replacement');
+  const legacyReplay=await createWorkflowRun({projectName:project.project.name,projectRootUri:root,projectProfile:'enterprise',projectConfig:project,workflow,task:'Synthetic legacy replay',autonomy:'1',policyProfile:'local',policySnapshot:project,policySnapshotHash:canonicalJsonHash(project),evaluationMetadata:{replayOfRunId:old.runId}});
+  const nestedReplay=await createWorkflowRun({projectName:project.project.name,projectRootUri:root,projectProfile:'enterprise',projectConfig:project,workflow,task:'Synthetic nested replay',autonomy:'1',policyProfile:'local',policySnapshot:project,policySnapshotHash:canonicalJsonHash(project),evaluationMetadata:{replayOfRunId:legacyReplay.runId}});
+  await withClient(client=>assert.rejects(assertGenericRunRecoveryAllowed(client,nestedReplay.runId,'replay'),/unresolved provider dispatch/iu));
+  await observe(pending,'failed');
+  await withClient(client=>assertGenericRunRecoveryAllowed(client,nestedReplay.runId,'replay'));
+  const fresh=await replayWorkflowRun({sourceRunId:old.runId,actor:'synthetic-operator',reason:'Synthetic reconciled replay',preserveCompletedCheckpoints:false});
+  assert.ok(fresh,'A reconciled source can create an explicitly requested replacement');
  }finally{for(const [key,value] of previous){if(value===undefined)delete process.env[key];else process.env[key]=value;}await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('provider recovery lineage exceeding its audit bound fails closed',async()=>{
+ assert.match(new URL(databaseUrl()).pathname,/^\/agentflow_suite_test_[a-f0-9]{32}$/u);
+ await withClient(async client=>{await client.query('begin');try{
+  await client.query("set local statement_timeout='5000ms'");
+  await client.query("create temporary table workflow_runs on commit drop as select n,gen_random_uuid() id,$1::uuid project_id,'{}'::jsonb evaluation_metadata from generate_series(1,1001)n",[randomUUID()]);
+  await client.query("update workflow_runs child set evaluation_metadata=jsonb_build_object('replayOfRunId',parent.id::text) from workflow_runs parent where parent.n=child.n+1");
+  await client.query('create temporary table action_receipts(run_id uuid,action_type text,metadata jsonb) on commit drop');
+  const root=(await client.query('select id::text from workflow_runs where n=1')).rows[0].id;
+  await assert.rejects(assertProviderDispatchRecoveryAllowed(client,root),/bounded audit/iu);
+ }finally{await client.query('rollback');}});
 });
