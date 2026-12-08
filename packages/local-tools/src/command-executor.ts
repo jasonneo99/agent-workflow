@@ -211,8 +211,14 @@ export async function executeAllowedCommand(input: {
 /** Read-only admission, independent of command policy; safe to call before an effect claim.
  * Execution revalidates paths. This does not make a concurrently mutable checkout immutable. */
 export async function admitManagedGitCommand(input:{commandLine:string;cwd:string;managedSource:boolean;project:ProjectConfig}):Promise<{managedGitRead:boolean;executionArgv:string[]}> {
-  const commandLine=normalizeCommand(input.commandLine),argv=splitCommand(commandLine);
-  if(!input.managedSource||argv[0]!=='git')return {managedGitRead:false,executionArgv:argv};
+  const commandLine=normalizeCommand(input.commandLine),requested=splitCommand(commandLine);
+  if(!input.managedSource||requested[0]!=='git')return {managedGitRead:false,executionArgv:requested};
+  // `git -C <dir>` is admitted only for a directory that resolves (symlinks included) inside the owning
+  // checkout, such as a pinned submodule; the remaining command is classified exactly like a plain read.
+  const scope=requested[1]==='-C'?await managedGitScope(requested[2],input.cwd):[];
+  const argv=scope.length?['git',...requested.slice(3)]:requested;
+  if(scope.length&&argv[1]==='hash-object')throw Error('Prepared Git hash-object does not accept -C.');
+  if(scope.length&&argv[1]==='diff-tree')throw Error('Prepared Git observations admit diff-tree only in its reviewed form, without -C.');
   const hashObservation=argv[1]==='hash-object';
   const managedGitRead=hashObservation||['status','diff','show','log','rev-parse','ls-files','ls-tree','cat-file','check-attr','check-ignore','for-each-ref','describe','merge-base','version'].includes(argv[1]??'')||isPreparedDiffTreeObservation(argv);
   if(!managedGitRead)throw Error('Source-control mutations are owned by the prepared runtime, not model-requested commands.');
@@ -237,7 +243,17 @@ export async function admitManagedGitCommand(input:{commandLine:string;cwd:strin
     // select flags; these trusted flags hash raw bytes and never write Git objects.
     return {managedGitRead:true,executionArgv:['git','hash-object','--no-filters','--',...argv.slice(2)]};
   }
-  return {managedGitRead:true,executionArgv:['diff','diff-tree','show','log'].includes(argv[1]??'')?[argv[0]!,argv[1]!,'--no-ext-diff','--no-textconv',...argv.slice(2)]:argv};
+  return {managedGitRead:true,executionArgv:['diff','diff-tree','show','log'].includes(argv[1]??'')?['git',...scope,argv[1]!,'--no-ext-diff','--no-textconv',...argv.slice(2)]:['git',...scope,...argv.slice(1)]};
+}
+
+async function managedGitScope(target:string|undefined,cwd:string):Promise<string[]> {
+  if(!target||target.startsWith('-'))throw Error('Prepared Git -C requires a directory inside the owning checkout.');
+  const root=await fs.realpath(cwd);
+  let resolved:string;
+  try{resolved=await fs.realpath(path.resolve(root,target));if(!(await fs.stat(resolved)).isDirectory())throw Error('not a directory');}
+  catch{throw Error('Prepared Git -C requires an existing directory inside the owning checkout.');}
+  if(resolved!==root&&!resolved.startsWith(root+path.sep))throw Error('Prepared Git observations cannot escape the owning checkout or invoke external tools.');
+  return ['-C',target];
 }
 
 /** Admit only the reviewed committed-filename observation, never extra Git options. */
