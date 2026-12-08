@@ -1522,7 +1522,8 @@ export async function replayWorkflowRun(input: {
       if (automaticRepeatForbidden(sourceRun)) throw new Error(noAutomaticRepeatReason);
       const recovery=await admitReplayRecovery(client,{sourceRunId:input.sourceRunId,task:sourceRun.task,evaluationMetadata:sourceRun.evaluationMetadata,
         workflow:sourceRun.workflowSnapshot??sourceRun.workflowDefinition,preserveCompletedCheckpoints:input.preserveCompletedCheckpoints,
-        ordinarySourceRetry:input.ordinarySourceRetry,acceptanceRequirements:input.acceptanceRequirements});
+        ordinarySourceRetry:input.ordinarySourceRetry,acceptanceRequirements:input.acceptanceRequirements,
+        verifyChain:verifyRunReceiptChain});
       if (sourceRun.replacementRunId) {
         if (input.revalidatedSubjectHash) throw new Error("Source revalidation cannot reuse an existing replacement.");
         if (input.acceptanceRequirements) throw new Error("Explicit acceptance enrollment cannot reuse an existing replacement; inspect its requirements and replay that execution if needed.");

@@ -50,6 +50,8 @@ export async function admitReplayRecovery(client:Pick<pg.Client,'query'>,input:{
  sourceRunId:string;task:string;evaluationMetadata:Record<string,unknown>;
  workflow:WorkflowDefinition|null;preserveCompletedCheckpoints?:boolean;
  ordinarySourceRetry?:boolean;acceptanceRequirements?:unknown;
+ /** Receipt-chain verifier for checkpoints a previous recovery preserved. */
+ verifyChain?:(runId:string)=>Promise<{valid:boolean}>;
 }):Promise<{preserveCompletedCheckpoints:boolean;mode:ReplayRecoveryMode}>{
  const pipeline=input.evaluationMetadata.executionPipeline as RunPipelineContract|undefined;
  const preparedSource=pipeline?.required===true&&pipeline.sourceChanges===true&&pipeline.isolation==='worktree';
@@ -78,7 +80,7 @@ export async function admitReplayRecovery(client:Pick<pg.Client,'query'>,input:{
     &&(!artifact.verificationEvidence||(Array.isArray(artifact.verificationEvidence)&&artifact.verificationEvidence.length===0))
     &&(actions===undefined||(Array.isArray(actions)&&actions.every(action=>action&&['file_read','file_read_rejected','file_search','file_search_rejected'].includes(action.type))));
    if(!purePlanning)throw new UnsupportedPreparedCheckpointRecoveryError();
-   await validateRecoveryCheckpoint(client,{runId:input.sourceRunId,taskId:checkpoint.taskId,stageId:checkpoint.stageId,artifact});
+   await validateRecoveryCheckpoint(client,{runId:input.sourceRunId,taskId:checkpoint.taskId,stageId:checkpoint.stageId,artifact},input.verifyChain);
   }
  }
  return {preserveCompletedCheckpoints:preserve,mode:{
