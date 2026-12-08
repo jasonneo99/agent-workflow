@@ -1,5 +1,6 @@
 import { acquireWorkflowRunLease, coordinatorWorkerFencePredicate } from "./workflow-task-authority.js";
 export { recordProjectTestSuiteRepairNeeded } from "./project-maintenance-items.js";
+export { correctMemoryFromReceipt } from "./memory-corrections.js";
 export { DEADLOCK_DETECTED, isDeadlockError, withDeadlockRetry } from "./deadlock-retry.js";
 export { withdrawRunAsOperator, WITHDRAW_RUN_CONFIRMATION } from "./operator-run-withdrawal.js";
 export { isPartnerManagedRun, runIsPartnerManaged, PartnerManagedRunRecoveryError } from "./managed-run-recovery.js";
