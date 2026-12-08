@@ -13,6 +13,7 @@ import {
 import { selectModelFromCatalog } from "./catalog.js";
 import type { ModelTier } from "./types.js";
 import { logEgress, parseEgressUrl } from "./egress-log.js";
+import { classifyProviderFailure } from "./fallback.js";
 
 const AUTO_MODEL = "auto";
 const compatibleCatalogCache = new Map<string, Promise<string[]>>();
@@ -44,6 +45,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
     this.client = new OpenAI({
       apiKey: apiKey || "not-required",
       baseURL,
+      // The executor owns retries so each HTTP dispatch has a visible attempt.
+      maxRetries: 0,
       defaultHeaders: input.defaultHeaders
     });
   }
@@ -106,19 +109,23 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ...(input.maxOutputTokens?{max_tokens:input.maxOutputTokens}:{})
       },input.abortSignal?{signal:input.abortSignal}:undefined);
     } catch (error) {
+      const failure = classifyProviderFailure(error);
       logEgress({
         providerId: this.id,
+        operation: "stage", model, runId: input.runId, taskId: input.taskId, stageId: input.stageId, workflowId: input.workflowId,
         host,
         endpoint: endpoint + "/chat/completions",
         method: "POST",
         durationMs: Date.now() - egressStart,
-        error: error instanceof Error ? error.message : String(error),
+        error: failure.kind,
+        statusCode: failure.status,
       });
       throw error;
     }
     const usage = response.usage as typeof response.usage & { prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } };
     logEgress({
       providerId: this.id,
+      operation: "stage", model, runId: input.runId, taskId: input.taskId, stageId: input.stageId, workflowId: input.workflowId,
       host,
       endpoint: endpoint + "/chat/completions",
       method: "POST",
@@ -139,7 +146,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
   async summarizeFile(input: FileSummaryInput): Promise<FileSummaryOutput> {
     const { model } = await this.resolveModelForTier("fast");
-    const response = await this.client.chat.completions.create({
+    const egressStart = Date.now();
+    const { host, endpoint } = parseEgressUrl(this.baseURL);
+    let response;
+    try {
+      response = await this.client.chat.completions.create({
       model,
       messages: [
         {
@@ -157,7 +168,18 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ],
       response_format: { type: "json_object" },
       temperature: 0.1
-    });
+      });
+    } catch (error) {
+      const failure = classifyProviderFailure(error);
+      logEgress({ providerId: this.id, operation: "summary", model, host,
+        endpoint: endpoint + "/chat/completions", method: "POST",
+        durationMs: Date.now() - egressStart, error: failure.kind, statusCode: failure.status });
+      throw error;
+    }
+    logEgress({ providerId: this.id, operation: "summary", model, host,
+      endpoint: endpoint + "/chat/completions", method: "POST",
+      durationMs: Date.now() - egressStart,
+      promptTokens: response.usage?.prompt_tokens, completionTokens: response.usage?.completion_tokens });
 
     const parsed = normalizeFileSummaryArtifact(extractJsonObject(response.choices[0]?.message.content ?? "") as FileSummaryJsonArtifact);
     const summary = [

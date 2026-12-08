@@ -10,6 +10,10 @@
 export type EgressLogEntry = {
   timestamp: string;
   providerId: string;
+  /** Adapter invocation metadata; never contains prompt or source content. */
+  operation?: "stage" | "summary";
+  model?: string;
+  taskId?: string;
   host: string;
   /** e.g. "POST /v1/chat/completions" — path only, no query params */
   endpoint: string;
