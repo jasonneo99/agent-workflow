@@ -1,4 +1,5 @@
 import { runProcess } from "../../run-environments/src/index.js";
+import { unresolvedProviderDispatches } from "../../storage/src/provider-dispatch-recovery.js";
 import { lookupExternalCommandApproval } from "../../governance/src/external-approval-source.js";
 import { createStageFileReader, executeStageFileWrites } from "./stage-file-actions.js";
 import {createProviderCallGuard} from './provider-call-guard.js';
@@ -186,6 +187,14 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       let localProjectRootUri = projectResolution.localRootUri;
       const stagePattern = normalizeStagePattern(task.stagePattern);
       stageTelemetry = createStageTelemetry(task, stagePattern);
+      const unresolvedDispatches=await unresolvedProviderDispatches({runId:task.runId,stageId:task.stageId,fencingToken:task.fencingToken});
+      if(unresolvedDispatches.length){
+        await assertLeaseOwned();
+        const reason='An earlier provider dispatch has no durable outcome. Reconcile its effects before retrying this stage.';
+        await blockWorkflowTask({taskId:task.taskId,runId:task.runId,agentId:task.agentId,workerId:task.workerId!,fencingToken:task.fencingToken,
+          summary:reason,reason,artifact:{phase:'provider-dispatch-recovery',outcome:'blocked',blockedReason:reason,unresolvedDispatches,authority:'none',stageExecutionStarted:false}});
+        stageTelemetry.end('blocked',reason);result.failed+=1;continue;
+      }
       const snapshotProject = projectConfigSchema.parse(task.projectConfig);
       const currentProject = task.executionPipeline?.required?await loadProjectConfig(projectResolution.localRootUri):await loadProjectConfig(projectResolution.localRootUri).catch(() => snapshotProject);
       const effectiveProject=applyExecutedPolicyAdditions(applyCurrentAutoApprovalThreshold(snapshotProject,currentProject),currentProject,
@@ -362,7 +371,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         await recordRunAction({runId:task.runId,taskId:task.taskId,agentId:task.agentId,
           actionType:'provider_dispatch_observation',target:observation.providerId,
           summary:`Provider invocation ${observation.phase}; this observation grants no execution or acceptance authority.`,
-          artifactKind:'provider_dispatch_observation',artifactContent:{...observation,stageId:task.stageId,workflowId:task.workflowId},
+          artifactKind:'provider_dispatch_observation',artifactContent:{...observation,stageId:task.stageId,workflowId:task.workflowId,taskId:task.taskId,fencingToken:task.fencingToken},
           idempotencyKey:`provider-dispatch-${observation.invocationId}-${observation.phase}`});
       }});
       const guardedProviderFactory = Object.assign((providerId: string) => {

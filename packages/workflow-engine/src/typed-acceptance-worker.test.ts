@@ -156,6 +156,7 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
     }
   });
   let recoveryReads = 0;
+  await replace('../../storage/src/provider-dispatch-recovery.js',{unresolvedProviderDispatches:async()=>[]});
   await replace("./recovery-evidence.js", {
     recoveryEvidence: async (runId: string, projectRootUri: string) => {
       assert.equal(runId, task.runId);

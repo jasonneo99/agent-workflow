@@ -159,6 +159,7 @@ test("actual worker verifies its local recorded postimages before execution", as
   await replace("./memory-graph-wiring.js", {
     buildMemoryContextForStage: async () => [], recordStageMemoryGraph: async () => {}
   });
+  await replace('../../storage/src/provider-dispatch-recovery.js',{unresolvedProviderDispatches:async()=>[]});
   await replace("./recovery-evidence.js", { recoveryEvidence: async () => "" });
   await replace("./fleet-usage.js", { recordDirectProviderUsage: async () => 0 });
   await replace("../../learning-loop/src/runtime.js", { selectPromptPersonalization: async () => null });

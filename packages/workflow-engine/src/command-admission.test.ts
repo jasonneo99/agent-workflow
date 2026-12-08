@@ -42,6 +42,7 @@ test('actual worker rejects controller and unsafe managed Git commands before ev
  await replace('packages/workflow-engine/src/command-failure.js',{npmPreflightDiagnostic:()=>{preflights++;return 'Must not inspect npm dependencies';}});
  await replace('packages/workflow-engine/src/run-preparation.js',{prepareTaskExecution:async()=>({root,commands:[],beforeWrite:async()=>{throw Error('No source writes permitted');},assertAuthority:async()=>{},release:async()=>{}})});
  await replace('packages/workflow-engine/src/stage-authority.js',{createRenewingStageAuthority:async()=>async()=>{}});
+ await replace('packages/storage/src/provider-dispatch-recovery.ts',{unresolvedProviderDispatches:async()=>[]});
  await replace('packages/workflow-engine/src/recovery-evidence.js',{recoveryEvidence:async()=>''});
  await replace('packages/model-providers/src/routing.js',{selectModelRoute:async()=>({providerId:'mock',modelTier:'standard',reason:'Synthetic boundary'})});
  await replace('packages/model-providers/src/index.js',{executeWithProviderFallback:async()=>{

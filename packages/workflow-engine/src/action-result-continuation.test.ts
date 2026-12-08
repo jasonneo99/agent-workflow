@@ -162,6 +162,7 @@ test("real worker checkpoints and resumes final command results without executin
   await replace("./stage-authority.js", { createRenewingStageAuthority: async () => async () => {} });
   await replace("./stage-telemetry.js", { createStageTelemetry: () => ({ end() {}, setRoute() {} }), flushStageTelemetry: async () => {} });
   await replace("./memory-graph-wiring.js", { buildMemoryContextForStage: async () => [], recordStageMemoryGraph: async () => {} });
+  await replace('../../storage/src/provider-dispatch-recovery.js',{unresolvedProviderDispatches:async()=>[]});
   await replace("./recovery-evidence.js", { recoveryEvidence: async () => "" });
   await replace("./fleet-usage.js", { recordDirectProviderUsage: async () => 0 });
   await replace("../../agent-registry/src/loaders.js", { loadProjectConfig: async () => { throw new Error("Use snapshot"); } });

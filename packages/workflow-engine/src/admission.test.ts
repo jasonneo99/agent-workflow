@@ -131,6 +131,7 @@ test('actual worker admits required inputs and readiness before any provider cal
  const original=await import('./run-preparation.js');
  await replace('packages/workflow-engine/src/run-preparation.js',{prepareTaskExecution:async(...args:any[])=>{prepared=await (original.prepareTaskExecution as any)(...args);return prepared;}});
  await replace('packages/workflow-engine/src/stage-authority.js',{createRenewingStageAuthority:async()=>async()=>{}});
+ await replace('packages/storage/src/provider-dispatch-recovery.ts',{unresolvedProviderDispatches:async()=>[]});
  await replace('packages/workflow-engine/src/recovery-evidence.js',{recoveryEvidence:async()=>''});
  await replace('packages/model-providers/src/routing.js',{selectModelRoute:async()=>({providerId:'mock',modelTier:'standard',reason:'Synthetic boundary'})});
  await replace('packages/model-providers/src/index.js',{executeWithProviderFallback:async()=>{

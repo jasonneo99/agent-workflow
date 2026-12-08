@@ -181,6 +181,7 @@ test("R2 actual worker orders governed writes and refreshes failed command evide
     }
   });
   let recoveryReads = 0;
+  await replace('../../storage/src/provider-dispatch-recovery.js',{unresolvedProviderDispatches:async()=>[]});
   await replace("./recovery-evidence.js", {
     recoveryEvidence: async (runId: string, projectRootUri: string) => {
       assert.equal(runId, task.runId);

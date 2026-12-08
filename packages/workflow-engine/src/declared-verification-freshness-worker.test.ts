@@ -116,6 +116,7 @@ test("actual worker refreshes verification and Git observations without replayin
   await replace("packages/workflow-engine/src/stage-authority.ts", { createRenewingStageAuthority: async () => async () => {} });
   await replace("packages/workflow-engine/src/run-preparation.ts", { prepareTaskExecution: async () => ({ root: workspace.root, workspace, commands: [command],
     beforeWrite: async (relative: string) => assert.ok([...paths, "tests/new.test.mjs"].includes(relative)), assertAuthority: async () => {}, release: async () => {} }) });
+  await replace('packages/storage/src/provider-dispatch-recovery.ts',{unresolvedProviderDispatches:async()=>[]});
   await replace("packages/workflow-engine/src/recovery-evidence.ts", { recoveryEvidence: async () => "" });
   await replace("packages/workflow-engine/src/fleet-usage.ts", { recordDirectProviderUsage: async () => 0 });
   await replace("packages/workflow-engine/src/memory-graph-wiring.ts", { buildMemoryContextForStage: async () => [], recordStageMemoryGraph: async () => {} });
