@@ -75,6 +75,39 @@ export function preWriteBaselineCommands(input: { deferredCommands: readonly str
   return chosen;
 }
 
+/** Why a recorded baseline cannot support a test-by-test comparison, or null
+ * when it can. An unusable baseline never waives anything: the command's later
+ * failures block exactly as they would without one. */
+export function baselineObservationUnusable(observation: BaselineObservation): string | null {
+  if (observation.timedOut) return "it timed out";
+  if (observation.outputTruncated) return "its output was truncated";
+  if (observation.exitCode !== 0 && !observation.failedTests.length) return "its failing tests could not be identified";
+  return null;
+}
+
+/** A prepared source-changing implement stage records the same baseline as a
+ * repair stage: its required checks run once on the clean run workspace before
+ * the run's first write, even when the round did not ask for them. */
+export function implementStageRecordsBaseline(preparedWorkspace: boolean, pipeline: { sourceChanges?: boolean } | undefined, stageType: string): boolean {
+  return preparedWorkspace && pipeline?.sourceChanges === true && stageType === "executor";
+}
+
+/** The receipt for a baseline that cannot support a test-by-test comparison. */
+export function unusableBaselineReceipt(commandLine: string, observation: BaselineObservation, commandArtifactUri?: string) {
+  const reason = baselineObservationUnusable(observation) ?? "unknown";
+  return { actionType: "verification_baseline_unusable", target: commandLine, artifactKind: "verification_baseline_unusable",
+    summary: `The clean-workspace baseline for \`${commandLine}\` cannot be compared test by test (${reason}); its later failures block as before.`,
+    artifactContent: { commandLine, reason, commandArtifactUri: commandArtifactUri ?? null } };
+}
+
+/** A failed command that the round's failure path leaves to the completion
+ * gate: a baseline run precedes every write, so its failures describe the clean
+ * workspace; failures that all pre-date the item are waived by the gate only
+ * beside a passing focused check. */
+export function failureLeftToBaselineGate(observation: BaselineObservation | undefined, comparison: BaselineComparison | undefined): boolean {
+  return Boolean(observation) || comparison?.status === "preexisting-only";
+}
+
 /** Compare a failed command with its baseline; undefined when there is none. */
 export function compareCommandWithBaseline(baselines: readonly BaselineObservation[], result: CommandExecutionResult, touchedFiles: readonly string[]): BaselineComparison | undefined {
   if (result.exitCode === 0 && !result.timedOut) return undefined;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { CommandExecutionResult } from "../../local-tools/src/command-executor.js";
-import { baselineBlockDetail, compareCommandWithBaseline, failureExcerpt, hasVerificationBaseline, preWriteBaselineCommands, verificationBaselineObservation, verificationBaselines,
+import { baselineBlockDetail, baselineObservationUnusable, compareCommandWithBaseline, failureLeftToBaselineGate, implementStageRecordsBaseline, unusableBaselineReceipt, failureExcerpt, hasVerificationBaseline, preWriteBaselineCommands, verificationBaselineObservation, verificationBaselines,
   waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 
 const result = (commandLine: string, exitCode: number, stdout = ""): CommandExecutionResult =>
@@ -49,4 +49,58 @@ test("a round that writes before any check runs its unbaselined declared verific
   assert.deepEqual(preWriteBaselineCommands({ ...input, baselines: [baseline("npm test")] }), [], "an existing baseline is not repeated");
   assert.deepEqual(preWriteBaselineCommands({ ...input, runWrites: 1 }), [], "after a write the parent is no longer clean");
   assert.deepEqual(preWriteBaselineCommands({ ...input, deferredCommands: [] }), []);
+});
+
+test("implement baselines: pre-existing unittest failures are ignored, new and touched failures block", () => {
+  const command = "python3 -m unittest discover -s tests";
+  const before = verificationBaselineObservation(result(command, 1, "ERROR: test_git (tests.test_repo.RepoTests.test_git)\nFAIL: test_doc (tests.test_docs.DocTests.test_doc)\n"));
+  assert.equal(baselineObservationUnusable(before), null);
+  const repeat = compareCommandWithBaseline([before], result(command, 1, "ERROR: test_git (tests.test_repo.RepoTests.test_git)\n"), ["roles/app/tasks/main.yml", "tests/test_app.py"]);
+  assert.equal(repeat?.status, "preexisting-only");
+  const added = compareCommandWithBaseline([before], result(command, 1, "ERROR: test_git (tests.test_repo.RepoTests.test_git)\nFAIL: test_new (tests.test_app.AppTests.test_new)\n"), ["tests/test_app.py"]);
+  assert.equal(added?.status, "new-failures");
+  assert.deepEqual(added?.newFailures, ["tests.test_app.AppTests.test_new"]);
+  const touched = compareCommandWithBaseline([before], result(command, 1, "FAIL: test_doc (tests.test_docs.DocTests.test_doc)\n"), ["tests/test_docs.py"]);
+  assert.equal(touched?.status, "new-failures", "a failure the item's own change now touches stays the item's to fix");
+  assert.deepEqual(touched?.touchedFailures, ["tests.test_docs.DocTests.test_doc"]);
+});
+
+test("a baseline that timed out, was truncated or names no failing test falls back to blocking", () => {
+  const command = "npm test";
+  const timedOut = verificationBaselineObservation({ ...result(command, 1, "FAILED a::b\n"), exitCode: null, timedOut: true });
+  const truncated = verificationBaselineObservation({ ...result(command, 1, "FAILED a::b\n"), outputTruncated: true });
+  const unparsed = verificationBaselineObservation(result(command, 1, "Traceback (most recent call last):\nboom\n"));
+  assert.match(baselineObservationUnusable(timedOut)!, /timed out/u);
+  assert.match(baselineObservationUnusable(truncated)!, /truncated/u);
+  assert.match(baselineObservationUnusable(unparsed)!, /could not be identified/u);
+  assert.equal(baselineObservationUnusable(verificationBaselineObservation(result(command, 0))), null, "a passing baseline is usable");
+  for (const before of [timedOut, truncated, unparsed]) {
+    const comparison = compareCommandWithBaseline([before], result(command, 1, "FAILED a::b\n"), []);
+    assert.equal(comparison?.status, "unknown");
+    const suite = { type: "local_command", commandLine: command, exitCode: 1, timedOut: false, verificationRecipe: { status: "failed" }, baselineComparison: comparison };
+    const focused = { type: "local_command", commandLine: "node --test a.test.ts", exitCode: 0, timedOut: false, verificationRecipe: { status: "passed" } };
+    assert.equal(waivedVerificationCommands([suite, focused]).size, 0, "nothing is waived without a usable baseline");
+  }
+});
+
+test("an implement round that writes first baselines its required checks even when it did not request them", () => {
+  const required = ["python3 -m unittest discover -s tests"];
+  assert.deepEqual(preWriteBaselineCommands({ deferredCommands: [...[], ...required], declaredCommands: required, baselines: [], runWrites: 0, isVerification: () => true }), required);
+  assert.deepEqual(preWriteBaselineCommands({ deferredCommands: ["git diff --check", ...required], declaredCommands: required, baselines: [], runWrites: 2, isVerification: () => true }), [],
+    "a run that already wrote has no clean workspace left to baseline");
+});
+
+test("only prepared source-changing executor stages baseline, and only baseline or pre-existing failures skip the failure path", () => {
+  assert.equal(implementStageRecordsBaseline(true, { sourceChanges: true }, "executor"), true);
+  assert.equal(implementStageRecordsBaseline(false, { sourceChanges: true }, "executor"), false);
+  assert.equal(implementStageRecordsBaseline(true, { sourceChanges: false }, "executor"), false);
+  assert.equal(implementStageRecordsBaseline(true, { sourceChanges: true }, "verifier"), false);
+  const before = verificationBaselineObservation(result("npm test", 1, "FAILED a::b\n"));
+  assert.equal(failureLeftToBaselineGate(before, undefined), true);
+  assert.equal(failureLeftToBaselineGate(undefined, compareCommandWithBaseline([before], result("npm test", 1, "FAILED a::b\n"), ["src/x.ts"])), true);
+  assert.equal(failureLeftToBaselineGate(undefined, compareCommandWithBaseline([before], result("npm test", 1, "FAILED a::b\nFAILED c::d\n"), [])), false);
+  assert.equal(failureLeftToBaselineGate(undefined, undefined), false);
+  const receipt = unusableBaselineReceipt("npm test", { ...before, timedOut: true }, "db://artifact/2");
+  assert.equal(receipt.actionType, "verification_baseline_unusable");
+  assert.match(receipt.summary, /timed out\); its later failures block as before/u);
 });

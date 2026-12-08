@@ -910,3 +910,14 @@ test('Guide enrollment checks deployed actor registry before baseline or guided 
   assert.match(source,/the primary stage continues unchanged/);
   assert.match(source,/reconcileQueuePartnerGuideRegistryHold\(\{runId:task\.runId,actorAgentId:task\.agentId,expectedFingerprint:guideReadiness\.expectedFingerprint\}\)/);
 });
+
+test("prepared implement stages baseline required checks before the run's first write and leave pre-existing failures to the gate", () => {
+  const source = readFileSync(new URL("./executor.ts", import.meta.url), "utf8");
+  assert.ok(source.includes("const implementBaseline = !repairParent && implementStageRecordsBaseline(Boolean(preparation?.workspace), task.executionPipeline, stagePattern.type);"));
+  assert.ok(source.includes("deferredCommands: implementBaseline ? [...deferredCommands, ...declaredPipelineCommands] : deferredCommands"));
+  assert.ok(source.includes("if (deferredCommands.length || baselineFirst.length) output = { ...output, requestedCommands: baselineFirst };"));
+  assert.ok(source.includes("declaredPipelineCommands.some(command => sameCommand(command, commandLine)))) && !hasVerificationBaseline(baselines, commandLine);"));
+  assert.ok(source.includes("...unusableBaselineReceipt(commandLine, baselineObservation, artifactUri)"));
+  const failurePath = source.indexOf("&& !commandFailurePrecedesGovernedWrites(stagePattern, output)");
+  assert.match(source.slice(failurePath, source.indexOf(") {", failurePath)), /!failureLeftToBaselineGate\(baselineObservation, baselineComparison\)/u);
+});
