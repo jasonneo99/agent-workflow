@@ -1,3 +1,5 @@
+import { workflowStorageIntervention, type HomeStorageState } from "./home-storage.js";
+
 export type HumanInterventionItem = {
   id: string;
   severity: "bad" | "warn";
@@ -25,6 +27,7 @@ export function buildHumanInterventionItems(input: {
   approvalBacklogErrors?: number;
   approvalBacklogWarnings?: number;
   agentImprovementPending?: Array<{ projectRootUri: string; name: string; pending: number; deferred: number }>;
+  workflowStorage?: HomeStorageState;
   now?: Date;
 }): HumanInterventionItem[] {
   const now = (input.now ?? new Date()).getTime();
@@ -40,6 +43,8 @@ export function buildHumanInterventionItems(input: {
   const supervision = input.supervision ?? { adapter: "local", status: input.supervisorStatus, detail: `Supervisor is ${input.supervisorStatus}.` };
   if (supervision.status !== "running") items.push({ id: "runtime:supervisor", severity: "bad", kind: "runtime", title: `Restore ${supervision.adapter} supervision`, detail: supervision.detail, href: "/settings", action: "Settings" });
   if (input.mcpRequired !== false && input.mcpStatus !== "ok") items.push({ id: "runtime:mcp", severity: "bad", kind: "runtime", title: "Repair MCP connectivity", detail: `MCP pipeline is ${input.mcpStatus}.`, href: "/server-readiness", action: "Runtime" });
+  const storage = workflowStorageIntervention(input.workflowStorage);
+  if (storage) items.push(storage);
   if (input.missingServices.length) items.push({ id: "runtime:storage", severity: "bad", kind: "runtime", title: "Restore required services", detail: input.missingServices.join(", "), href: "/server-readiness", action: "Runtime" });
   if (input.learningDaemonError) items.push({ id: "runtime:learning", severity: "bad", kind: "runtime", title: "Repair learning daemon", detail: input.learningDaemonError, href: "/learning?view=diagnostics", action: "Diagnose" });
   const backlog = (input.approvalBacklogErrors ?? 0) + (input.approvalBacklogWarnings ?? 0);

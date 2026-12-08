@@ -16,6 +16,9 @@ export async function inspectRuntimeSupervision(input: {
     const units = ['agent-workflow-dashboard.service', 'agent-workflow-worker.service', 'agent-workflow-learning.service'];
     const states = await Promise.all(units.map(probe));
     const status = states.every((state) => state === 'active') ? 'running' : 'degraded';
-    return { adapter: 'systemd', status, detail: units.map((unit, i) => `${unit}: ${states[i] || 'unknown'}`).join('; '), mcpRequired };
+    // The units that are not active lead, so a shortened detail still names them.
+    const down = units.flatMap((unit, i) => states[i] === 'active' ? [] : [`${unit}: ${states[i] || 'unknown'}`]);
+    const detail = down.length ? `${down.join('; ')}${down.length < units.length ? ` (other ${units.length - down.length} active)` : ''}` : units.map((unit) => `${unit}: active`).join('; ');
+    return { adapter: 'systemd', status, detail, mcpRequired };
   } catch { return { adapter: 'systemd', status: 'unknown', detail: 'Could not verify user systemd services.', mcpRequired }; }
 }

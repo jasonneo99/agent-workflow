@@ -3040,7 +3040,8 @@ export function registerLearningCommands(program: Command, ctx: CliContext): voi
           return;
         }
 
-      if (!options.json) {
+      // A stop requested during the first tick ends the daemon without announcing a watch.
+      if (!options.json && !stop) {
         console.log(`Learning daemon watching. id=${daemonId} mode=${mode} scope=${allProjects ? "all-projects" : "project"} project=${projectDir} intervalMs=${intervalMs} heartbeat=${heartbeatFile}`);
       }
         while (!stop) {
