@@ -11,7 +11,7 @@ import os from "node:os";
 import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
 import { failureFingerprint } from "../../run-environments/src/baseline-verification.js";
 import { baselineBlockDetail, baselineObservationUnusable, compareCommandWithBaseline, failureLeftToBaselineGate, hasVerificationBaseline, implementStageRecordsBaseline, preWriteBaselineCommands, sameCommand,
-  unusableBaselineReceipt, verificationBaselineObservation, verificationBaselines, waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
+  preexistingFailureNotes, priorBaselineComparison, reusedBaselineVerdict, unusableBaselineReceipt, verificationBaselineObservation, verificationBaselines, waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 import { inspectStageWritePostimages, reconstructRunWriteFootprint } from "./continuation-ownership.js";
 import { acceptanceGate } from "../../storage/src/acceptance.js";
 import { getWorkflowAcceptanceDecision } from "../../storage/src/postgres.js";
@@ -802,7 +802,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               agentId: task.agentId,
               actionType: "command_evidence_packet",
               summary: commandEvidencePacket([{ ...previousCommand, stageId: task.stageId }])
-            }];
+            }, ...preexistingFailureNotes(task.agentId, commandLine, priorBaselineComparison(actionResults, commandLine))];
             if (previousCommand.content.exitCode === 0 && previousCommand.content.timedOut === false) {
               routedStageInput.priorReceipts = [...routedStageInput.priorReceipts, {
                 agentId: task.agentId,
@@ -835,7 +835,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               governedWriteSubject: previousCommand.content.governedWriteSubject ?? null,
               verificationRecipe: previousCommand.content.verificationRecipe,
               environment: previousCommand.content.environment,
-              outputTruncated: previousCommand.content.outputTruncated,
+              outputTruncated: previousCommand.content.outputTruncated, ...reusedBaselineVerdict(actionResults, commandLine),
               outputPreview: truncateCommandOutputForError(commandOutputEvidence(String(previousCommand.content.stdout ?? ""), String(previousCommand.content.stderr ?? "")), 80, 4000),
               reuseArtifactUri
             });
@@ -1188,6 +1188,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               artifactContent: { level: "project", commandLine, fingerprint, failures: baselineComparison.preexisting,
                 baselineArtifactUri: baselines.find(item => sameCommand(item.commandLine, commandLine))?.artifactUri ?? null, commandArtifactUri: artifactUri } });
             await recordProjectTestSuiteRepairNeeded({ runId: task.runId, agentId: task.agentId, command: normalizeActionText(commandLine), fingerprint, failures: baselineComparison.preexisting });
+            routedStageInput.priorReceipts = [...routedStageInput.priorReceipts, ...preexistingFailureNotes(task.agentId, commandLine, baselineComparison)];
           }
           actionResults.push({
             type: "local_command",
