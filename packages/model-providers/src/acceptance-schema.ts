@@ -53,6 +53,10 @@ export function acceptanceContractSchema(contract: StructuredAcceptanceContract)
   referenceProperties.kind = { type: "string", enum: ["file_write", "command_output", "acceptance_audit"] };
   (reference.required as string[]).push("kind");
   return object({
+    ...(contract.protectedChecks ? { protectedChecks: object({
+      paths: { type: "array", items: { type: "string", enum: contract.protectedChecks.paths } },
+      subjectHash: literal(contract.protectedChecks.subjectHash)
+    }) } : {}),
     ...(contract.sourcePaths ? { sourcePaths: { type: "array", items: { type: "string", enum: contract.sourcePaths } } } : {}),
     version: literal(contract.version), contractId: literal(contract.contractId),
     projectId: literal(contract.projectId), originRunId: literal(contract.originRunId),

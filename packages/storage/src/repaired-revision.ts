@@ -47,7 +47,8 @@ export interface RepairRevisionCandidate extends Record<string,unknown> {
 export const repairRevisionManifestHash=(manifest:RepairRevisionManifestEntry[])=>createHash("sha256").update(JSON.stringify(manifest.map(({path,mode,hash})=>({path,mode,hash})))).digest("hex");
 export function repairRevisionRequirementsDigest(contract:any):string {
  if(!contract||!Array.isArray(contract.deliverables)||!contract.deliverables.length)throw new RepairedRevisionProofError("Original requirements unavailable");
- return acceptanceDigest(contract.deliverables.map(({id,description,requiredGates,advisory,severity}:any)=>({id,description,requiredGates,advisory,severity})));
+ const deliverables=contract.deliverables.map(({id,description,requiredGates,advisory,severity}:any)=>({id,description,requiredGates,advisory,severity}));
+ return acceptanceDigest(contract.protectedChecks === undefined ? deliverables : {deliverables,protectedChecks:contract.protectedChecks});
 }
 export async function captureRepairRevisionManifest(root:string,paths:string[]):Promise<RepairRevisionManifestEntry[]> {
  if(!paths.length||paths.length>1000||new Set(paths).size!==paths.length)throw new RepairedRevisionProofError("Invalid exact source scope");

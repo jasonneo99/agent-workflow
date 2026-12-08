@@ -1,3 +1,4 @@
+import { assertProtectedChecks } from "./protected-checks.js";
 import { runProcess } from "../../run-environments/src/index.js";
 import { unresolvedProviderDispatches } from "../../storage/src/provider-dispatch-recovery.js";
 import { lookupExternalCommandApproval } from "../../governance/src/external-approval-source.js";
@@ -199,9 +200,13 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       const currentProject = task.executionPipeline?.required?await loadProjectConfig(projectResolution.localRootUri):await loadProjectConfig(projectResolution.localRootUri).catch(() => snapshotProject);
       const effectiveProject=applyExecutedPolicyAdditions(applyCurrentAutoApprovalThreshold(snapshotProject,currentProject),currentProject,
         task.executedPolicyAdditions??[]);
-      const project = task.executionPipeline?.required&&!task.executionPipeline.sourceChanges
+      let project = task.executionPipeline?.required&&!task.executionPipeline.sourceChanges
         ? task.executionPipeline.isolation==='project-artifacts'?artifactExecutionPolicy(effectiveProject,task.executionPipeline,currentProject):{...effectiveProject,actions:{...effectiveProject.actions,allowed_write_paths:[]}}
         : repairVerifierPolicy(effectiveProject,stagePattern.type==='verifier');
+      if (task.acceptanceContract?.protectedChecks) {
+        project = { ...project, actions: { ...project.actions,
+          blocked_write_paths: [...project.actions.blocked_write_paths, ...task.acceptanceContract.protectedChecks.paths] } };
+      }
       try { assertStageWriteAdmission(task,project); }
       catch(error) {
         const reason=error instanceof Error?error.message:String(error);
@@ -769,6 +774,8 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           const legacyBinding=!stageInput.acceptanceContract&&task.agentId==='implementation-agent'
             ?await legacyNoChangeSourceBinding(noChangeInput):null;
           const sourcePaths = stageInput.acceptanceContract?.sourcePaths??legacyBinding?.sourcePaths;
+          const protectedChecks = stageInput.acceptanceContract?.protectedChecks;
+          if (protectedChecks) await assertProtectedChecks(localProjectRootUri, protectedChecks);
           const sourceBefore = sourcePaths ? await sourceSubjectHash(localProjectRootUri, sourcePaths) : undefined;
           // Tests and validated raw Git hashes receive fresh evidence identities
           // after governed writes. Arbitrary side effects retain their identity.
@@ -1037,6 +1044,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             if (sourcePaths && await sourceSubjectHash(localProjectRootUri, sourcePaths) !== sourceBefore) throw new Error("Acceptance source changed before command execution.");
             const serializationResource = commandSerializationResource(commandLine, localProjectRootUri);
             const executeCommand = async () => {
+              if (protectedChecks) await assertProtectedChecks(localProjectRootUri, protectedChecks);
               if (externalApproval?.status === "verified") {
                 const current = await lookupSignedApproval();
                 if (current.status !== "verified"
@@ -1144,6 +1152,9 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             ...(commandResult.verificationRecipe?.status==='failed'?[`verification unproven: ${commandResult.verificationRecipe.reason}`]:[])
           ].join(" ");
           // Preserve the executed command receipt even if its source was removed or changed.
+          const protectedChecksAfter = protectedChecks
+            ? await assertProtectedChecks(localProjectRootUri, protectedChecks).then(() => protectedChecks.subjectHash).catch(() => null)
+            : undefined;
           const sourceAfter = sourcePaths ? await sourceSubjectHash(localProjectRootUri, sourcePaths).catch(() => null) : undefined;
           const artifactUri = await recordRunAction({
             runId: task.runId,
@@ -1157,6 +1168,8 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               ...commandResult,
               governedWriteSubject: writeSubject ?? null,
               ...(externalApproval?.status === "verified" ? { externalApproval: externalApproval.receipt } : {}),
+              ...(protectedChecks ? { protectedCheckPaths: protectedChecks.paths,
+                protectedChecksBefore: protectedChecks.subjectHash, protectedChecksAfter } : {}),
               ...(sourcePaths ? { sourcePaths, sourceBefore, sourceAfter,
                 subjectHash: sourceBefore === sourceAfter ? sourceAfter : null } : {}),
               approvalRule: commandApprovalRule ?? undefined,

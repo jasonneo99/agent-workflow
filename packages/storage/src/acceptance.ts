@@ -1,3 +1,4 @@
+import { assertProtectedChecks, validProtectedChecks, protectedCheckEvidenceMatches } from "../../workflow-engine/src/protected-checks.js";
 import type pg from "pg";
 import { createHash } from "node:crypto";
 import { structuredAcceptanceDecision } from "../../model-providers/src/quality.js";
@@ -29,7 +30,7 @@ export function acceptanceProposal(
 ): StructuredAcceptanceContract | null {
   try {
     const identity = (contract: StructuredAcceptanceContract) => ({
-      version: contract.version, contractId: contract.contractId, projectId: contract.projectId, sourcePaths: contract.sourcePaths,
+      version: contract.version, contractId: contract.contractId, projectId: contract.projectId, sourcePaths: contract.sourcePaths, protectedChecks: contract.protectedChecks,
       originRunId: contract.originRunId, taskHash: contract.taskHash, subjectHash: contract.subjectHash,
       deliverables: contract.deliverables.map(({ id, description, requiredGates, advisory, severity }) => ({ id, description, requiredGates, advisory, severity }))
     });
@@ -68,6 +69,13 @@ export async function enrollAcceptanceContract(
       || Object.keys(item.receipts).length > 0 || item.gaps.length > 0)
     || gates.some((gate) => !contract.deliverables.some((item) => item.requiredGates.includes(gate)))) {
     throw new Error("Acceptance enrollment requires complete pending requirements and matching run identity.");
+  }
+  if (contract.protectedChecks !== undefined) {
+    if (!validProtectedChecks(contract.protectedChecks)) throw new Error("Invalid protected acceptance checks.");
+    const root = await client.query<{ root_uri: string }>(
+      "select p.root_uri from projects p join workflow_runs r on r.project_id=p.id where r.id=$1", [runId]);
+    if (!root.rows[0]?.root_uri) throw new Error("Protected check project root unavailable.");
+    await assertProtectedChecks(root.rows[0].root_uri, contract.protectedChecks);
   }
   await client.query(`update workflow_runs set evaluation_metadata=jsonb_set(coalesce(evaluation_metadata,'{}'::jsonb),'{acceptanceContract}',$2::jsonb) where id=$1`,
     [runId, JSON.stringify(contract)]);
@@ -124,6 +132,14 @@ async function resolveStoredAcceptance(
   if (!proposed || frozen.projectId !== row.projectId || frozen.taskHash !== acceptanceDigest(row.task)) {
     return { mode: "structured", reason: "Acceptance contract identity or required deliverables changed." };
   }
+  if (frozen.protectedChecks !== undefined && completedAt === undefined) {
+    try {
+      const root = await client.query<{ root_uri: string }>(
+        "select p.root_uri from projects p join workflow_runs r on r.project_id=p.id where r.id=$1", [runId]);
+      if (!root.rows[0]?.root_uri) throw new Error("Protected check root unavailable.");
+      await assertProtectedChecks(root.rows[0].root_uri, frozen.protectedChecks);
+    } catch { return { mode: "structured", reason: "Protected acceptance checks changed, are missing, or cannot be verified." }; }
+  }
   // Until ancestry is explicitly attested, cross-run evidence fails closed.
   if (frozen.originRunId !== runId) return { mode: "structured", reason: "Acceptance ancestry requires explicit revalidation." };
   const verifiedRecipeCommands=new Set<string>();
@@ -162,6 +178,7 @@ async function resolveStoredAcceptance(
     }
     if (frozen.sourcePaths && (acceptanceDigest(content.sourcePaths ?? null) !== acceptanceDigest(frozen.sourcePaths)
       || content.sourceBefore !== frozen.subjectHash || content.sourceAfter !== frozen.subjectHash)) return null;
+    if (frozen.protectedChecks && !protectedCheckEvidenceMatches(frozen.protectedChecks, content)) return null;
     if(recipe?.status==='passed')verifiedRecipeCommands.add(content.commandLine);
     return {
       ...reference, kind: "command_output", runId: evidence.runId, taskId: evidence.taskId, stageId: evidence.stageId,

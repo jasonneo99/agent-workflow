@@ -1206,7 +1206,7 @@ export interface CreateRunInput extends FreshRunFamilyInput {
   admissionPreflight?: boolean;
   /** New user items: refuse a recurring batch paused after consecutive failed days. */
   recurringBatchGuard?: boolean;
-  acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables">;
+  acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables" | "protectedChecks">;
   projectName: string;
   projectRootUri: string;
   projectProfile: string;
@@ -1470,7 +1470,7 @@ export async function replayWorkflowRun(input: {
   sourceRunId: string;
   actor: string;
   reason: string;
-  acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables">;
+  acceptanceRequirements?: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables" | "protectedChecks">;
   revalidatedSubjectHash?: string;
   preserveCompletedCheckpoints?: boolean;
   ordinarySourceRetry?: boolean;

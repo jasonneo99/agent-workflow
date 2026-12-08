@@ -1,3 +1,4 @@
+import { captureProtectedChecks } from "./protected-checks.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import type { StageExecutionInput, StructuredAcceptanceContract } from "../../mo
 
 test("enrolled no-edit acceptance completes through the real worker", async (t) => {
   if (!process.env.AGENTFLOW_TYPED_WORKER_CHILD) {
-    for (const scenario of ["valid", "valid-environment", "missing", "stale", "changed-contract"]) {
+    for (const scenario of ["valid", "valid-environment", "missing", "stale", "changed-contract", "missing-protected-checks", "changed-protected-checks", "protected-check-drift"]) {
       const env: NodeJS.ProcessEnv = { ...process.env, AGENTFLOW_TYPED_WORKER_CHILD: "1", AGENTFLOW_TYPED_WORKER_CASE: scenario };
       delete env.NODE_TEST_CONTEXT;
       const child = spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", "tsx", "--test", fileURLToPath(import.meta.url)], { env, encoding: "utf8", timeout: 60_000 });
@@ -23,7 +24,7 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
   }
   // Only external boundaries are replaced. Worker gates and structured receipt
   // validation remain real; the allowlisted no-edit command executes locally.
-  const useEnvironment = process.env.AGENTFLOW_TYPED_WORKER_CASE === "valid-environment";
+  const useEnvironment = ["valid-environment", "protected-check-drift"].includes(process.env.AGENTFLOW_TYPED_WORKER_CASE!);
   const root = useEnvironment ? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "agentflow-worker-environment-"))) : process.cwd();
   if (useEnvironment) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -40,6 +41,7 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
   const workflowTask = "Implement the enrolled synthetic acceptance requirements";
   const frozen: StructuredAcceptanceContract = {
     version: 1, contractId: "synthetic-contract", projectId: "synthetic-project", originRunId: "synthetic-run",
+    protectedChecks: await captureProtectedChecks(root, ["package.json"]),
     taskHash: acceptanceDigest(workflowTask), sourcePaths: ["package.json"],
     subjectHash: await sourceSubjectHash(root, ["package.json"]),
     deliverables: [{ id: "runtime", description: "Confirm the available runtime without source edits",
@@ -53,6 +55,7 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
       metadata = { acceptanceContract: JSON.parse(args[1]) };
       return { rows: [] };
     }
+    if (sql.includes("select p.root_uri")) return { rows: [{ root_uri: root }] };
     if (sql.includes("from workflow_runs")) return { rows: [{ projectId: frozen.projectId, task: workflowTask, metadata, started: false }] };
     if (sql.includes("select uri from artifacts")) {
       const latest = [...artifacts.values()].reverse().find((row) => row.runId === args[0]
@@ -141,6 +144,11 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
       const row = [...artifacts.values()].find((item) => item.kind === "command_output");
       proposed = structuredClone(frozen);
       if (row) {
+        if (process.env.AGENTFLOW_TYPED_WORKER_CASE === "missing-protected-checks") delete row.content.protectedChecksAfter;
+        if (process.env.AGENTFLOW_TYPED_WORKER_CASE === "changed-protected-checks") proposed.protectedChecks!.subjectHash = "c".repeat(64);
+        if (process.env.AGENTFLOW_TYPED_WORKER_CASE === "protected-check-drift") {
+          await fs.writeFile(path.join(root, "package.json"), '{"name":"changed-after-command"}\n');
+        }
         const reference = commandAcceptanceReference(row);
         assert.ok(reference);
         proposed.deliverables[0].status = "delivered";
@@ -172,7 +180,16 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
   assert.ok(recoveryReads > 0, "Worker requests scoped recovery context through the isolated boundary");
   assert.ok(leaseChecks > 0, "Worker retains lease checks");
   assert.equal([...artifacts.values()].filter((row) => row.kind === "command_output").length, 1);
-  assert.equal(await sourceSubjectHash(root, frozen.sourcePaths!), frozen.subjectHash);
+  if (process.env.AGENTFLOW_TYPED_WORKER_CASE !== "protected-check-drift") {
+    assert.equal(await sourceSubjectHash(root, frozen.sourcePaths!), frozen.subjectHash);
+  }
+  const observation = [...artifacts.values()].find(row => row.kind === "command_output")!.content;
+  assert.deepEqual(observation.protectedCheckPaths, frozen.protectedChecks!.paths);
+  assert.equal(observation.protectedChecksBefore, frozen.protectedChecks!.subjectHash);
+  if (process.env.AGENTFLOW_TYPED_WORKER_CASE !== "missing-protected-checks") {
+    assert.equal(observation.protectedChecksAfter, frozen.protectedChecks!.subjectHash);
+  }
+
   if (useEnvironment) {
     const command = [...artifacts.values()].find((row) => row.kind === "command_output")!.content;
     assert.equal(command.environment.status, "ready");
@@ -187,6 +204,7 @@ test("enrolled no-edit acceptance completes through the real worker", async (t) 
   assert.equal(decision.mode, "structured");
   if (!["valid", "valid-environment"].includes(process.env.AGENTFLOW_TYPED_WORKER_CASE!)) {
     assert.ok(decision.reason);
+    if (process.env.AGENTFLOW_TYPED_WORKER_CASE === "protected-check-drift") assert.match(decision.reason, /Protected acceptance checks/);
     assert.equal(result.completed, 0);
     assert.equal(completed, undefined);
     assert.ok(blocked?.reason, "Invalid evidence must block actual worker completion");

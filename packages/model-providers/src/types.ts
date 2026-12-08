@@ -32,6 +32,8 @@ export interface AcceptanceDeliverable {
 
 /** Persisted separately from narrative completion and provider quality scores. */
 export interface StructuredAcceptanceContract {
+  /** Runtime-captured checks selected at enrollment, never rebased by a candidate. */
+  protectedChecks?: { paths: string[]; subjectHash: string };
   /** Exact approved source scope for runtime-generated command provenance. */
   sourcePaths?: string[];
   version: 1;

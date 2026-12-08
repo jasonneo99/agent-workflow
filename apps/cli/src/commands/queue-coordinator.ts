@@ -499,6 +499,7 @@ async function tick(ctx:CliContext,execute:boolean,projectRoots:readonly string[
        // The repair child is not original-task acceptance. Only the separate
        // verifier enrolls a fresh contract on the repaired source revision.
        acceptanceRequirements:candidate||assessing?{sourcePaths:family.fileScopes,subjectHash:candidate?.repairedHash??frozen.subjectHash,
+         ...(frozen.protectedChecks?{protectedChecks:frozen.protectedChecks}:{}),
          deliverables:frozen.deliverables.map((d:any)=>({...d,status:'pending',receipts:{},gaps:[]}))}:undefined,requesterChannel:'coordinator'});
      await attachCoordinatorChild(claim,child.runId);
      let renewalLost=false;

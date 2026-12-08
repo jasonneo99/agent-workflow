@@ -1,3 +1,4 @@
+import { assertProtectedChecks } from "../../workflow-engine/src/protected-checks.js";
 import type { Client } from "pg";
 import fs from "node:fs/promises";
 import { acceptanceDigest, acceptancePreflight } from "./acceptance.js";
@@ -191,6 +192,10 @@ export async function verifyIndependentAcceptanceReviewOnClient(
   if (auth.repairedRevisionCandidateId === undefined) {
     if (m.repairedRevisionCandidateId !== undefined || auth.sourceHash !== original.subjectHash) return false;
   } else if (!await verifyIndependentReviewCandidateOnClient(c, auth, m, original, h.chain, authRows.rows[0].created_at)) return false;
+  if (original.protectedChecks !== undefined) {
+    if (acceptanceDigest(original.protectedChecks) !== acceptanceDigest(contract.protectedChecks ?? null)) return false;
+    try { await assertProtectedChecks(auth.projectRootUri, original.protectedChecks); } catch { return false; }
+  }
   const provider = effective.legacy?.provider ?? source.provider_override, tier = effective.legacy?.modelTier ?? source.model_tier_override;
   if (!provider || !tier || auth.provider !== provider || auth.modelTier !== tier
     || review.provider_override !== provider || review.model_tier_override !== tier
@@ -214,5 +219,8 @@ export async function verifyIndependentAcceptanceReviewOnClient(
   let accepted = false;
   for (const row of outputs.rows) if ((await h.preflight(c, input.reviewRunId, row.content?.artifact ?? row.content)).accepted) { accepted = true; break; }
   if (!accepted) return false;
+  if (original.protectedChecks !== undefined) {
+    try { await assertProtectedChecks(auth.projectRootUri, original.protectedChecks); } catch { return false; }
+  }
   return repairRevisionManifestHash(await h.manifest(auth.projectRootUri, auth.sourcePaths)) === auth.sourceHash;
 }

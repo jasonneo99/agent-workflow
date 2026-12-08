@@ -1,3 +1,4 @@
+import { captureProtectedChecks } from "../../../../packages/workflow-engine/src/protected-checks.js";
 import type { Dirent } from "node:fs";
 import {resolveRunExecutionRoot} from '../../../../packages/storage/src/run-pipeline.js';
 import {artifactExecutionPolicy,assertPhysicalArtifactPath} from '../../../../packages/workflow-engine/src/run-preparation.js';
@@ -1654,14 +1655,17 @@ export async function queueWorkflow(ctx: CliContext, input: {
     sourceSummaries
   });
 
-  let acceptanceRequirements: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables"> | undefined;
+  let acceptanceRequirements: Pick<StructuredAcceptanceContract, "subjectHash" | "sourcePaths" | "deliverables" | "protectedChecks"> | undefined;
   if (input.acceptanceRequirementsFile) {
     const file = path.resolve(input.acceptanceRequirementsFile);
     if ((await fs.stat(file)).size > 256_000) throw new Error("Acceptance requirements exceed 256000 bytes.");
     const requirements = JSON.parse(await fs.readFile(file, "utf8"));
     if (!Array.isArray(requirements.sourcePaths) || !Array.isArray(requirements.deliverables)) throw new Error("Acceptance requirements need sourcePaths and pending deliverables.");
     acceptanceRequirements = { sourcePaths: requirements.sourcePaths, deliverables: requirements.deliverables,
-      subjectHash: await sourceSubjectHash(projectDir, requirements.sourcePaths) };
+      subjectHash: await sourceSubjectHash(projectDir, requirements.sourcePaths),
+      ...(requirements.protectedCheckPaths !== undefined ? {
+        protectedChecks: await captureProtectedChecks(projectDir, requirements.protectedCheckPaths)
+      } : {}) };
   }
   const run = await createWorkflowRun({
     admissionPreflight: true,

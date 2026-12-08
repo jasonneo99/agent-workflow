@@ -1,3 +1,4 @@
+import { captureProtectedChecks } from "../../workflow-engine/src/protected-checks.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -6,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {withClient} from './client.js';
 import {appendActionReceipt} from './receipt-writer.js';
-import {acceptanceDigest} from './acceptance.js';
+import {acceptanceDigest,enrollAcceptanceContract} from './acceptance.js';
 import {captureRepairRevisionManifest,repairRevisionManifestHash,repairRevisionRequirementsDigest} from './repaired-revision.js';
 import {verifyIndependentAcceptanceReviewOnClient} from './independent-acceptance-review.js';
 import {checkGraphResultEvidenceOnClient} from '../../../apps/cli/src/dashboard/graph-result-evidence.js';
@@ -15,6 +16,9 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'independent-review-proof-')));
  try{
   await fs.writeFile(path.join(root,'source.ts'),'export const synthetic = true;\n');
+  await fs.mkdir(path.join(root,'tests'));
+  await fs.writeFile(path.join(root,'tests','test_behavior.py'),'assert True\n');
+  const protectedChecks=await captureProtectedChecks(root,['tests/test_behavior.py']);
   const sourceHash=repairRevisionManifestHash(await captureRepairRevisionManifest(root,['source.ts']));
   await withClient(async c=>{await c.query('begin');try{
    const schema=`independent_review_${randomUUID().replaceAll('-','')}`;
@@ -24,7 +28,7 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
     alter table workflow_runs add column replacement_run_id uuid;
     create table project_identity_locations(project_id uuid,identity_id uuid,kind text);
     create table workflow_run_transitions(run_id uuid,to_status text,created_at timestamptz);
-    create table workflow_tasks(id uuid primary key,run_id uuid,status text,stage_id text,started_at timestamptz);
+    create table workflow_tasks(id uuid primary key,run_id uuid,status text,stage_id text,started_at timestamptz,attempts integer default 0);
     create table action_approvals(id uuid primary key,run_id uuid,status text);
     create table agents(id text primary key);
     insert into agents values('operator'),('security-reviewer'),('workflow-orchestrator');
@@ -38,12 +42,13 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
     create unique index notification_event_unique on run_notifications(run_id,channel,event_key) where event_key is not null;`);
    const projectId=randomUUID(),sourceRunId=randomUUID(),reviewRunId=randomUUID(),claimId=randomUUID(),set=randomUUID(),taskId=randomUUID();
    const task='Preserve every original behavior and satisfy all four original acceptance gates.';
-   const original={version:1,contractId:`original:${sourceRunId}`,originRunId:sourceRunId,projectId,taskHash:acceptanceDigest(task),sourcePaths:['source.ts'],subjectHash:sourceHash,deliverables:[{id:'all-original',description:task,requiredGates:['implementation','verification','packaging','supervision'],status:'pending',receipts:{},gaps:[]}]};
+   const original={protectedChecks,version:1,contractId:`original:${sourceRunId}`,originRunId:sourceRunId,projectId,taskHash:acceptanceDigest(task),sourcePaths:['source.ts'],subjectHash:sourceHash,deliverables:[{id:'all-original',description:task,requiredGates:['implementation','verification','packaging','supervision'],status:'pending',receipts:{},gaps:[]}]};
    const contract={...original,contractId:`review:${reviewRunId}`,originRunId:reviewRunId};
    const uri=`db://workflow_runs/${sourceRunId}/independent_acceptance_review_authorization/${randomUUID()}`;
    const auth={version:1,authorizationId:randomUUID(),authority:'direct-human',approvalDecision:'approved',offlineOnly:true,sourceRunId,reviewRunId,claimId,claimFence:'1',projectId,projectRootUri:root,sourceHash,sourcePaths:original.sourcePaths,provider:'codex-cli',modelTier:'standard',originalContractDigest:acceptanceDigest(original),requirementsDigest:repairRevisionRequirementsDigest(original)};
    await c.query('insert into projects values($1,$2)',[projectId,root]);await c.query("insert into project_identity_locations values($1,$1,'canonical')",[projectId]);
-   await c.query("insert into workflow_runs(id,project_id,task,status,evaluation_metadata,policy_snapshot,run_set_id,provider_override,model_tier_override) values($1,$2,$3,'failed',$4,'{}',$5,'codex-cli','standard')",[sourceRunId,projectId,task,JSON.stringify({acceptanceContract:original}),set]);
+   await c.query("insert into workflow_runs(id,project_id,task,status,evaluation_metadata,policy_snapshot,run_set_id,provider_override,model_tier_override) values($1,$2,$3,'failed',$4,'{}',$5,'codex-cli','standard')",[sourceRunId,projectId,task,JSON.stringify({}),set]);
+   await enrollAcceptanceContract(c,sourceRunId,original as any);
    const metadata={kind:'explicit-independent-acceptance-review',sourceRunId,independentReviewAuthorizationUri:uri,queueCoordinatorClaimId:claimId,queueCoordinatorFence:'1',originalAcceptanceDigest:acceptanceDigest(original),acceptanceContract:contract};
    await c.query("insert into workflow_runs(id,project_id,task,status,evaluation_metadata,policy_snapshot,run_set_id,provider_override,model_tier_override) values($1,$2,$3,'completed',$4,$5,$6,'codex-cli','standard')",[reviewRunId,projectId,task,JSON.stringify(metadata),JSON.stringify({actions:{allowed_write_paths:[]}}),randomUUID()]);
    const originalRow=(await c.query('select * from workflow_runs where id=$1',[sourceRunId])).rows[0];
@@ -51,9 +56,9 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
    const authorizationTime=(await c.query("insert into artifacts(run_id,kind,uri,content) values($1,'independent_acceptance_review_authorization',$2,$3) returning created_at",[sourceRunId,uri,JSON.stringify(auth)])).rows[0].created_at;
    await c.query("insert into queue_coordinator_assignments values($1,$2,$3,$4,1,'verifier',$5,'running','review-owner','1',$6)",[claimId,sourceRunId,projectId,reviewRunId,`${projectId}:${set}`,JSON.stringify(original.sourcePaths)]);
    await c.query("insert into work_intents values($1,'review-owner',1,$2,clock_timestamp()+interval '10 minutes')",[projectId,JSON.stringify(original.sourcePaths)]);
-   await c.query("insert into workflow_tasks values($1,$2,'completed','supervision',clock_timestamp())",[taskId,reviewRunId]);
+   await c.query("insert into workflow_tasks(id,run_id,status,stage_id,started_at) values($1,$2,'completed','supervision',clock_timestamp())",[taskId,reviewRunId]);
    await c.query("insert into workflow_run_transitions values($1,'running',clock_timestamp())",[reviewRunId]);
-   const command={commandLine:'python3 -m unittest discover -s tests',exitCode:0,timedOut:false,subjectHash:sourceHash,sourcePaths:original.sourcePaths,sourceBefore:sourceHash,sourceAfter:sourceHash},commandUri=`db://workflow_runs/${reviewRunId}/commands/executed`;
+   const command={protectedCheckPaths:protectedChecks.paths,protectedChecksBefore:protectedChecks.subjectHash,protectedChecksAfter:protectedChecks.subjectHash,commandLine:'python3 -m unittest discover -s tests',exitCode:0,timedOut:false,subjectHash:sourceHash,sourcePaths:original.sourcePaths,sourceBefore:sourceHash,sourceAfter:sourceHash},commandUri=`db://workflow_runs/${reviewRunId}/commands/executed`;
    const observed=(await c.query("insert into artifacts(run_id,task_id,kind,uri,content) values($1,$2,'command_output',$3,$4) returning created_at",[reviewRunId,taskId,commandUri,JSON.stringify(command)])).rows[0].created_at;
    await appendActionReceipt(c,{runId:reviewRunId,agentId:'security-reviewer',actionType:'local_command',target:command.commandLine,summary:'Synthetic executed offline test evidence',metadata:JSON.stringify(command)});
    const reference={artifactUri:commandUri,kind:'command_output',runId:reviewRunId,taskId,stageId:'supervision',contentHash:acceptanceDigest(command),observedAt:observed.toISOString(),subjectHash:sourceHash};
@@ -63,6 +68,15 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
    await appendActionReceipt(c,{runId:reviewRunId,agentId:'security-reviewer',actionType:'stage_completed',target:taskId,summary:'Synthetic independently reviewed full original requirements',metadata:JSON.stringify(output)});
    const input={sourceRunId,reviewRunId,authorizationArtifactUri:uri,claimId,claimFence:'1',requireLiveClaim:true};
    assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),true);
+   await fs.writeFile(path.join(root,'tests','test_behavior.py'),'pass # weakened check\n');
+   assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);
+   await fs.writeFile(path.join(root,'tests','test_behavior.py'),'assert True\n');
+   assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),true);
+   await c.query('savepoint missing_protected_observation');
+   await c.query("update artifacts set content=content-'protectedChecksAfter' where run_id=$1 and kind='command_output'",[reviewRunId]);
+   assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);
+   await c.query('rollback to savepoint missing_protected_observation');
+
    const graphEvidence=await checkGraphResultEvidenceOnClient(c,[sourceRunId]);
    assert.equal(graphEvidence[0].state,'verified');assert.equal(graphEvidence[0].reviewRunId,reviewRunId);
    await c.query('savepoint missing_gate');await c.query("update artifacts set content=jsonb_set(content,'{acceptanceContract,deliverables,0,receipts,supervision}','[]') where run_id=$1 and kind='stage_output'",[reviewRunId]);assert.equal(await verifyIndependentAcceptanceReviewOnClient(c,input),false);await c.query('rollback to savepoint missing_gate');
@@ -134,7 +148,7 @@ test('real PostgreSQL independent review verifies fresh four-gate evidence and p
    await c.query("insert into workflow_runs(id,project_id,task,status,evaluation_metadata,policy_snapshot,run_set_id) values($1,$2,'Synthetic continuation','queued',$3,'{}',$4)",[policyChild,projectId,JSON.stringify({sourceRunId:historicalId}),randomUUID()]);
    await assert.rejects(retireObsoletePolicyOnClient(c,policy),/unresolved historical/);
    await c.query("update workflow_runs set status='completed' where id=$1",[policyChild]);
-   const childTask=randomUUID();await c.query("insert into workflow_tasks values($1,$2,'queued','verify',clock_timestamp())",[childTask,policyChild]);
+   const childTask=randomUUID();await c.query("insert into workflow_tasks(id,run_id,status,stage_id,started_at) values($1,$2,'queued','verify',clock_timestamp())",[childTask,policyChild]);
    await assert.rejects(retireObsoletePolicyOnClient(c,policy),/unresolved historical/);
    await c.query("update workflow_tasks set status='completed' where id=$1",[childTask]);
    await c.query("insert into side_effect_receipts(project_id,status,idempotency_key) values($1,'pending','unproven-child-effect')",[policyChild]);
