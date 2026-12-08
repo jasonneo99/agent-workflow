@@ -340,13 +340,21 @@ authority, or replaces the original task's completion gates.
 A repair stage's first run of each verification command on its clean parent
 revision, before the run has written anything, is that command's baseline. It
 costs no extra execution, because it reuses a check the stage already ran.
+A prepared source-changing implement stage records the same baseline for its
+run's required checks: when its first round would write, those checks run once
+on the clean run workspace first, even if the round did not ask for them.
 The baseline keeps the failing tests' names and failure lines on the command's
-action result (`baselineObservation`).
+action result (`baselineObservation`). A failing baseline run does not count
+against the stage, because it precedes every write. A baseline that timed out,
+was truncated or names no failing test is recorded as
+`verification_baseline_unusable` and waives nothing.
 
 A later failure of the same command is then classified:
 
 - **New failures or failures in touched files** belong to the item and block it
-  as before. The block reason names those tests and counts the older ones.
+  as before. A unittest name such as `tests.test_app.AppTests.test_x` counts as
+  in the touched file `tests/test_app.py`. The block reason names those tests
+  and counts the older ones.
 - **Only pre-existing failures** are recorded as `preexisting_test_failures`
   and flag the project once per failure set with a
   `project_test_suite_repair_needed` receipt (a "fix the test suite" item; it
@@ -360,5 +368,6 @@ A later failure of the same command is then classified:
 
 An item whose fix is already present, whose focused tests pass and which
 changes nothing therefore completes as a verified no-change result even when
-the wider suite has unrelated failures. A stage that writes before running a
-check has no baseline for it, so that check's failures stay the item's.
+the wider suite has unrelated failures. A repair stage that writes before
+running a check, or any stage once the run has written, has no baseline for it,
+so that check's failures stay the item's.

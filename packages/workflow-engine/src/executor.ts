@@ -10,8 +10,8 @@ import path from "node:path";
 import os from "node:os";
 import { formatAdmissionGaps, hostReadinessIssue, projectAdmissionGaps } from "../../run-environments/src/admission.js";
 import { failureFingerprint } from "../../run-environments/src/baseline-verification.js";
-import { baselineBlockDetail, compareCommandWithBaseline, hasVerificationBaseline, preWriteBaselineCommands, sameCommand, verificationBaselineObservation, verificationBaselines,
-  waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
+import { baselineBlockDetail, baselineObservationUnusable, compareCommandWithBaseline, failureLeftToBaselineGate, hasVerificationBaseline, implementStageRecordsBaseline, preWriteBaselineCommands, sameCommand,
+  unusableBaselineReceipt, verificationBaselineObservation, verificationBaselines, waivedVerificationCommands, withoutWaivedCommands } from "./verification-baseline.js";
 import { inspectStageWritePostimages, reconstructRunWriteFootprint } from "./continuation-ownership.js";
 import { acceptanceGate } from "../../storage/src/acceptance.js";
 import { getWorkflowAcceptanceDecision } from "../../storage/src/postgres.js";
@@ -724,13 +724,11 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         let successfulCommandsThisRound = 0;
         const deferredCommands = (output.requestedFileWrites?.length ?? 0) > 0
           ? output.requestedCommands ?? [] : [];
-        // Pre-write baseline: when a repair executor stage would write before
-        // any check, its declared verification commands that have no baseline
-        // yet run once on the clean parent first. A failure there is tolerated
-        // (it precedes governed writes) and becomes the baseline; the deferred
-        // run after the writes is the real check.
-        const baselineFirst = deferredCommands.length && repairParent && stagePattern.type === "executor"
-          ? preWriteBaselineCommands({ deferredCommands, declaredCommands: declaredPipelineCommands,
+        // Pre-write baseline: before a repair (or prepared implement) stage's first write, unbaselined declared checks run once on the
+        // clean parent; a failure there is tolerated and becomes the baseline. The deferred run after the writes is the real check.
+        const implementBaseline = !repairParent && implementStageRecordsBaseline(Boolean(preparation?.workspace), task.executionPipeline, stagePattern.type);
+        const baselineFirst = (output.requestedFileWrites?.length ?? 0) > 0 && (repairParent || implementBaseline) && stagePattern.type === "executor"
+          ? preWriteBaselineCommands({ deferredCommands: implementBaseline ? [...deferredCommands, ...declaredPipelineCommands] : deferredCommands, declaredCommands: declaredPipelineCommands,
             baselines: verificationBaselines(actionResults, priorStageActionResults),
             runWrites: (await reconstructRunWriteFootprint(task.runId, localProjectRootUri)).size,
             isVerification: command => isVerificationCommand(command, project, { runId: task.runId, taskId: task.taskId, workflowId: task.workflowId, stageId: task.stageId }) })
@@ -741,7 +739,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             artifactKind: "verification_baseline_scheduled", artifactContent: { commands: baselineFirst, grantsAdditionalAuthority: false } });
         }
         const writeActionStart = actionResults.length;
-        if (deferredCommands.length) output = { ...output, requestedCommands: baselineFirst };
+        if (deferredCommands.length || baselineFirst.length) output = { ...output, requestedCommands: baselineFirst };
         for (const commandLine of output.requestedCommands ?? []) {
           await assertLeaseOwned();
           let managedHashRead=false;
@@ -1175,13 +1173,14 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
           // command on its clean parent, before any write in this run, is kept
           // so that later failures can be told apart from older ones.
           const baselines = verificationBaselines(actionResults, priorStageActionResults);
-          const needsBaseline = Boolean(repairParent) && !hasVerificationBaseline(baselines, commandLine);
+          const needsBaseline = (Boolean(repairParent) || (implementStageRecordsBaseline(Boolean(preparation?.workspace), task.executionPipeline, stagePattern.type) && declaredPipelineCommands.some(command => sameCommand(command, commandLine)))) && !hasVerificationBaseline(baselines, commandLine);
           const commandFailed = commandResult.exitCode !== 0 || commandResult.timedOut;
           const runFootprint = needsBaseline || (baselines.length && commandFailed)
             ? [...(await reconstructRunWriteFootprint(task.runId, localProjectRootUri)).keys()] : null;
           const baselineObservation = needsBaseline && runFootprint?.length === 0 ? verificationBaselineObservation(commandResult, artifactUri) : undefined;
           const baselineComparison = !baselineObservation && commandFailed && runFootprint?.length
             ? compareCommandWithBaseline(baselines, commandResult, runFootprint) : undefined;
+          if (baselineObservation && baselineObservationUnusable(baselineObservation)) await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, ...unusableBaselineReceipt(commandLine, baselineObservation, artifactUri) });
           if (baselineComparison?.status === "preexisting-only") {
             const fingerprint = failureFingerprint(normalizeActionText(commandLine), baselineComparison.preexisting);
             await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, actionType: "preexisting_test_failures", target: commandLine,
@@ -1254,6 +1253,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             (commandResult.exitCode !== 0 || commandResult.timedOut || commandResult.verificationRecipe?.status==='failed')
             && !commandFailureIsDiagnosticEvidence(stagePattern)
             && !commandFailurePrecedesGovernedWrites(stagePattern, output)
+            && !failureLeftToBaselineGate(baselineObservation, baselineComparison)
           ) {
             // Fix 1: the thrown error carries the truncated command output so
             // failures are self-diagnosing instead of a bare command line.

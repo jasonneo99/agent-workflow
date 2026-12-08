@@ -51,6 +51,11 @@ function referencesFile(output: string, file: string): boolean {
   return file.length > 0 && output.includes(file);
 }
 
+/** unittest names a test by its dotted module path, not its file. */
+function pythonModule(file: string): string {
+  return file.endsWith(".py") ? `${file.slice(0, -3).split("/").join(".")}.` : "\0";
+}
+
 /** Classify a candidate result against its baseline. */
 export function compareWithBaseline(input: { baseline?: VerificationObservation; candidate: VerificationObservation; touchedFiles: readonly string[] }): BaselineComparison {
   const { baseline, candidate } = input;
@@ -71,7 +76,7 @@ export function compareWithBaseline(input: { baseline?: VerificationObservation;
   const preexisting = after.filter(id => before.has(id));
   // A failure in a file the candidate touched is the candidate's to fix, even
   // when the same test failed before: the change may have altered why.
-  const touchedFailures = preexisting.filter(id => input.touchedFiles.some(file => id.includes(file)
+  const touchedFailures = preexisting.filter(id => input.touchedFiles.some(file => id.includes(file) || id.startsWith(pythonModule(file))
     || (referencesFile(candidate.output, file) && !referencesFile(baseline.output, file))));
   if (newFailures.length || touchedFailures.length) {
     return { status: "new-failures", newFailures, preexisting: preexisting.filter(id => !touchedFailures.includes(id)), touchedFailures,
