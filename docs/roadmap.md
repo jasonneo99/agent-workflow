@@ -20,7 +20,11 @@ below retain their original scope and evidence limits.
 - [x] Add explicit systemd supervision probes for the Home dashboard; unavailable
   evidence remains unknown/degraded. MCP is required unless deployment explicitly
   configures it as optional. Preserve actual blocked work and service warnings.
-- [ ] Verify these behaviors in the installed runtime separately from source tests.
+- [x] Verify these behaviors in the installed runtime separately from source tests.
+  Verified 2026-12-08 against installed release 53ce7a0 in an isolated canary of
+  the deployed runtime: all 12 qualification observations pass, including Home
+  staying available with storage warnings and blocked work when Postgres is down
+  (fixed in 2a834c2). Evidence is kept in the private qualification receipt.
 
 Deployment ownership, host-specific release jobs, build/cache retention and
 operational receipts belong in private deployment configuration, outside the
