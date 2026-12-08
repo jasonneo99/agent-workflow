@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ProjectConfig } from '../../agent-registry/src/schemas.js';
 import { planRunEnvironment, runProcess, type EnvironmentPlan, type ProcessRunner } from './index.js';
 import {verificationCommandMatches} from './evidence.js';
+import {checkoutPinnedSubmodules,insideSubmodule} from './submodules.js';
 
 const sha=(body:Buffer|string)=>createHash('sha256').update(body).digest('hex');
 const validId=(value:string)=>/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/u.test(value);
@@ -72,6 +73,8 @@ export async function prepareRunWorkspace(input:{canonicalRoot:string;runId:stri
     if(await fs.realpath(base)!==base)throw Error('Workspace parent is an alias');
     const root=path.join(base,input.runId),branch=`codex/workflow-${input.runId}`;
     await input.assertAuthority();await git(canonicalRoot,['worktree','add','-b',branch,root,baseRevision]);
+    // Pinned submodules come from the canonical checkout's local copy, never the network.
+    const submodules=await checkoutPinnedSubmodules({canonicalRoot,root,git});
     const sources=new Map<string,EnvironmentPlan['sourceFiles'][number]>();
     for(const file of input.plans.flatMap(plan=>plan.sourceFiles)){
       const prior=sources.get(file.path);
@@ -83,6 +86,12 @@ export async function prepareRunWorkspace(input:{canonicalRoot:string;runId:stri
     const copied:string[]=[];
     for(const file of sourceFiles){
       if(!safePath(file.path))throw Error('Invalid prepared source path');
+      if(insideSubmodule(file.path,submodules)){
+        // Owned by the pinned submodule checkout: verify, never overwrite or stage.
+        let pinned:Buffer|undefined;try{pinned=await fs.readFile(path.join(root,file.path));}catch(error:any){if(error.code!=='ENOENT')throw error;}
+        if(!pinned||sha(pinned)!==file.sha256)throw Error(`Submodule source ${file.path} differs from its pinned commit; check out the pin in the canonical checkout (git submodule update -- <path>) and prepare the run again`);
+        continue;
+      }
       const source=path.join(canonicalRoot,file.path),stat=await fs.lstat(source);
       if(!stat.isFile()||await fs.realpath(source)!==source||stat.size!==file.bytes)throw Error('Prepared source identity changed '+file.path);
       const bytes=await fs.readFile(source);if(sha(bytes)!==file.sha256)throw Error('Prepared source changed '+file.path);

@@ -186,6 +186,14 @@ prepare when the excluded files include a TypeScript declaration (`.d.ts`,
 `.d.mts`, `.d.cts`) or a code module that kept code imports by a relative path;
 the message names the extension to add.
 
+Run workspaces check out each Git submodule at the commit the source tree
+pins, cloning only from the canonical checkout's local copy (no network fetch,
+no change to shared Git configuration). Preparation stops with the command to
+run when a pinned commit is not available locally. Tracked files of a
+checked-out submodule are source like any other file when they fall under a
+profile's `source_paths`; they must match the pin, so a canonical submodule
+checked out at another commit is refused rather than copied.
+
 Environment verification patterns select the parser for a literal command;
 they are not commands to expand and execute. Prepared authoring and independent
 verification both use the source-scoped recipes selected by the runtime. The

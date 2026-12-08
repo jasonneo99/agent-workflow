@@ -9,6 +9,7 @@ import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js'
 import { ENVIRONMENT_COMMAND, runEnvironmentsSchema, type EnvironmentContext, type EnvironmentProfile } from "./schema.js";
 import { testEvidence, verificationCommandMatches, type TestEvidence } from "./evidence.js";
 import { assertExcludedSourceCoverage, EXCLUDED_SOURCE_SAMPLE } from "./source-coverage.js";
+import { checkedOutSubmoduleFiles } from "./submodules.js";
 
 export { environmentProfileSchema, runEnvironmentsSchema, ENVIRONMENT_COMMAND } from "./schema.js";
 export type { EnvironmentContext, EnvironmentProfile, RunEnvironments } from "./schema.js";
@@ -106,6 +107,12 @@ async function snapshot(root: string, profile: EnvironmentProfile, project: Proj
   const visibility=await runProcess(['git','ls-files','--cached','--others','--exclude-standard','-z'],{cwd:root,timeoutMs:10000,maxOutputChars:2_000_000});
   if(visibility.timedOut||visibility.outputTruncated)throw Error('Git source visibility could not be bounded');
   const visible=visibility.exitCode===0?new Set(visibility.stdout.split('\0').filter(Boolean)):null;
+  // Tracked files of checked-out submodules are source too, when under the profile's paths.
+  if(visible)for(const file of await checkedOutSubmoduleFiles(root,async(cwd,args,allowFailure)=>{
+    const result=await runProcess(['git',...args],{cwd,timeoutMs:10000,maxOutputChars:2_000_000});
+    if(result.timedOut||result.outputTruncated||(!allowFailure&&result.exitCode!==0))throw Error('Git submodule visibility could not be bounded');
+    return result;
+  }))visible.add(file);
   const directories=new Set<string>();for(const file of visible??[])for(let parent=path.posix.dirname(file);parent!=='.';parent=path.posix.dirname(parent))directories.add(parent);
   let bytes = 0, inspected = 0;
   const walk = async (relative: string, explicit: boolean): Promise<void> => {
