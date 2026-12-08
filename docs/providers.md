@@ -5,7 +5,10 @@ the task for operator review. They are recorded separately from technical
 failures and do not trigger retries, outage circuits or another provider.
 Refusal text is not copied into receipts. Ordinary output prose is not used to
 infer a refusal. CLI adapters without structured refusal signals remain outside
-this qualification.
+this qualification. Ambiguous Codex CLI process/schema failures and empty or
+malformed JSON hold as `unverified_output`, without retry or provider fallback.
+They are not labeled as confirmed refusals. Typed transport failures retain
+their bounded retry behavior; ordinary structured blocked results remain blocked.
 
 Portable Agent Workflows keeps workflow and agent definitions provider-neutral. Runtime model behavior is selected by `DEFAULT_MODEL_PROVIDER`.
 

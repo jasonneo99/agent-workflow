@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FileSummaryInput, FileSummaryOutput, ModelProvider, ModelTier, StageExecutionInput, StageExecutionOutput } from "./types.js";
 import { logEgress } from "./egress-log.js";
+import { ProviderExecutionError } from "./fallback.js";
 import { codexCliChildEnvironment } from "./codex-cli-environment.js";
 import { assertCodexCliVersion, codexCliPermissionArgs } from "./codex-cli-permissions.js";
 import { acceptanceContractSchema, acceptanceContractShapeError } from "./acceptance-schema.js";
@@ -137,7 +138,7 @@ export class CodexCliProvider implements ModelProvider {
       abortSignal: input.abortSignal
     };
     let result = await this.runner.execute(call);
-    let decoded = extractJsonObject(result.output) as StageJsonArtifact;
+    let decoded = decodeCodexArtifact(result.output) as StageJsonArtifact;
     if (input.acceptanceContract) {
       const shapeError = (value: unknown): string | null => acceptanceContractShapeError(
         value !== null && typeof value === "object" && !Array.isArray(value)
@@ -146,13 +147,14 @@ export class CodexCliProvider implements ModelProvider {
       );
       const error = shapeError(decoded);
       if (error) {
+        if (decoded.outcome === "blocked") throw unverifiedCodexOutput();
         result = await this.runner.execute({
           ...call,
           prompt: `${call.prompt}\n\nAcceptance schema correction (one attempt): ${error}. Return a complete response matching the same schema. Receipt gates must contain arrays of typed references. Preserve the supplied authoritative contract and references exactly; never fabricate evidence, weaken gates, or downgrade to legacy. If evidence is unavailable, report the gap.`
         });
-        decoded = extractJsonObject(result.output) as StageJsonArtifact;
+        decoded = decodeCodexArtifact(result.output) as StageJsonArtifact;
         const correctionError = shapeError(decoded);
-        if (correctionError) throw new Error(`Codex CLI acceptance schema rejected correction: ${correctionError}`);
+        if (correctionError) throw unverifiedCodexOutput();
       }
     }
     const parsed = normalizeStageArtifact(decoded);
@@ -178,7 +180,7 @@ export class CodexCliProvider implements ModelProvider {
       schema: fileSummarySchema,
       model: configuredModelForTier("fast")
     });
-    const parsed = normalizeFileSummaryArtifact(extractJsonObject(result.output) as FileSummaryJsonArtifact);
+    const parsed = normalizeFileSummaryArtifact(decodeCodexArtifact(result.output) as FileSummaryJsonArtifact);
     return {
       summary: [
         parsed.summary,
@@ -193,6 +195,20 @@ export class CodexCliProvider implements ModelProvider {
     const readiness = await this.check();
     if (!readiness.ready) throw new Error(readiness.details[0]);
   }
+}
+
+function unverifiedCodexOutput(): ProviderExecutionError {
+  return new ProviderExecutionError("unverified_output", "Codex CLI output could not be verified; operator review is required. No refusal or outage is inferred.");
+}
+
+function decodeCodexArtifact(output: string): unknown {
+  try {
+    const value = extractJsonObject(output);
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || typeof (value as Record<string, unknown>).summary !== "string"
+      || !(value as Record<string, string>).summary.trim()) throw unverifiedCodexOutput();
+    return value;
+  } catch { throw unverifiedCodexOutput(); }
 }
 
 const CODEX_FILE_READ_CONTEXT_MAX_CHARS = 280_000;

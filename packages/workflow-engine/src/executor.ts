@@ -415,11 +415,11 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         await recordRunAction({
           runId: task.runId,
           agentId: task.agentId,
-          actionType: failure.kind === "refusal" ? "model_route_refused" : "model_route_failed",
+          actionType: failure.kind === "refusal" ? "model_route_refused" : failure.kind === "unverified_output" ? "model_route_unverified" : "model_route_failed",
           target: `${task.workflowId}/${task.stageId}`,
-          summary: `${route.providerId} ${failure.kind === "refusal" ? "refused the request" : `failed (${failure.kind})`}`,
+          summary: `${route.providerId} ${failure.kind === "refusal" ? "refused the request" : failure.kind === "unverified_output" ? "returned unverified output" : `failed (${failure.kind})`}`,
           artifactKind: "model_route",
-          artifactContent: { workflowId: task.workflowId, stageId: task.stageId, agentId: task.agentId, route, status: failure.kind === "refusal" ? "refused" : "failed", failureKind: failure.kind, failureReason: failure.message, attempts: failure.attempts, latencyMs: Date.now() - startedAt }
+          artifactContent: { workflowId: task.workflowId, stageId: task.stageId, agentId: task.agentId, route, status: failure.kind === "refusal" ? "refused" : failure.kind === "unverified_output" ? "unverified" : "failed", failureKind: failure.kind, failureReason: failure.message, attempts: failure.attempts, latencyMs: Date.now() - startedAt }
         });
         throw failure;
       }
@@ -1781,10 +1781,10 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
     } catch (error) {
       if (leaseHeartbeat) clearInterval(leaseHeartbeat);
       const providerFailure = classifyProviderFailure(error);
-      if (providerFailure.kind === "refusal") {
+      if (providerFailure.kind === "refusal" || providerFailure.kind === "unverified_output") {
         await blockWorkflowTask({ taskId: task.taskId, runId: task.runId, agentId: task.agentId,
           workerId: task.workerId!, fencingToken: task.fencingToken, summary: providerFailure.message, reason: providerFailure.message,
-          artifact: { outcome: "blocked", blockedReason: providerFailure.message, refusal: true, failureKind: "refusal", authority: "none", attempts: providerFailure.attempts } });
+          artifact: { outcome: "blocked", blockedReason: providerFailure.message, refusal: providerFailure.kind === "refusal", failureKind: providerFailure.kind, authority: "none", attempts: providerFailure.attempts } });
         stageTelemetry?.end("blocked", providerFailure.message);
         result.failed += 1;
         continue;

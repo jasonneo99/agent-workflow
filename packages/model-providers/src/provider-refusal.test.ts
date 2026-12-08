@@ -56,5 +56,17 @@ test('structured refusal is terminal across adapters, fallback and real worker',
   assert.equal(evidence.receipts.some(r=>r.action_type==='model_route_failed'),false);
   const observations=readEgressLog();assert.ok(observations.length>0);assert.ok(observations.every(row=>row.error==='refusal'));
   assert.ok(observations.some(row=>row.promptTokens===3&&row.completionTokens===1));assert.doesNotMatch(JSON.stringify(observations),/private sentinel/);
+  // Actual subprocess/worker path, with a synthetic CLI instead of inference.
+  const cli=path.join(root,'synthetic-codex.mjs');
+  await fs.writeFile(cli,`#!${process.execPath}\nimport fs from 'node:fs';const a=process.argv.slice(2);if(a.includes('--version'))console.log('codex-cli 0.160.0');else if(a[0]==='login')console.log('Logged in using ChatGPT');else{process.stdin.resume();process.stdin.on('end',()=>{fs.writeFileSync(a[a.indexOf('--output-last-message')+1],'{}');console.log('{"type":"turn.completed"}');});}\n`,{mode:0o700});
+  const oldCli=process.env.CODEX_CLI_BIN,oldMode=process.env.CODEX_CLI_AUTH_MODE;
+  try{
+   process.env.CODEX_CLI_BIN=cli;process.env.CODEX_CLI_AUTH_MODE='chatgpt';delete process.env.AGENTFLOW_PROVIDER_DISPATCH_ALLOWLIST;
+   const ambiguous=await createWorkflowRun({projectName:project.project.name,projectRootUri:root,projectProfile:'enterprise',projectConfig:project,workflow,task:'Synthetic ambiguous CLI fixture',autonomy:'1',policyProfile:'local',policySnapshot:project,policySnapshotHash:canonicalJsonHash(project),providerOverride:'codex-cli'});
+   await runWorkerOnce(1,{runId:ambiguous.runId,workerId:'synthetic-cli-worker',projectRootUri:root,providerIds:['codex-cli'],strictProviderIds:['codex-cli'],defaultProviderId:'codex-cli',recoverExpiredLeases:false});
+   const held=await withClient(async c=>({tasks:(await c.query('select status from workflow_tasks where run_id=$1',[ambiguous.runId])).rows,receipts:(await c.query('select action_type,metadata from action_receipts where run_id=$1',[ambiguous.runId])).rows}));
+   assert.equal(held.tasks[0].status,'blocked');assert.ok(held.receipts.some(r=>r.action_type==='model_route_unverified'&&r.metadata.failureKind==='unverified_output'));
+   assert.equal(held.receipts.some(r=>['stage_failed','model_route_refused'].includes(r.action_type)),false);
+  }finally{if(oldCli===undefined)delete process.env.CODEX_CLI_BIN;else process.env.CODEX_CLI_BIN=oldCli;if(oldMode===undefined)delete process.env.CODEX_CLI_AUTH_MODE;else process.env.CODEX_CLI_AUTH_MODE=oldMode;}
  }finally{globalThis.fetch=previousFetch;for(const [key,value] of previous){if(value===undefined)delete process.env[key];else process.env[key]=value;}resetProviderFallbackCircuits();clearEgressLog();await fs.rm(root,{recursive:true,force:true});}
 });

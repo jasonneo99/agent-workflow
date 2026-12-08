@@ -112,6 +112,20 @@ test("Codex CLI direct repository inspection remains disabled under the deprecat
   }
 });
 
+test('ambiguous CLI artifacts hold without a second inference or a guessed refusal label',async()=>{
+ for(const output of ['', 'private sentinel refusal prose', '{}', 'null', '[]', '{"summary":"  "}']){
+  let calls=0;
+  const provider=new CodexCliProvider({async authStatus(){return 'Logged in using ChatGPT';},async execute(){calls++;return {model:'synthetic',output};}});
+  for(const invoke of [()=>provider.executeStage(stageInput),()=>provider.summarizeFile({sourceUri:'synthetic://source',content:'Synthetic',deterministicSummary:'Synthetic'})]){
+   const before=calls;
+   await assert.rejects(invoke,error=>{assert.equal((error as any).kind,'unverified_output');assert.doesNotMatch((error as Error).message,/private sentinel/);return true;});
+   assert.equal(calls,before+1);
+  }
+ }
+ const provider=new CodexCliProvider({async authStatus(){return 'Logged in using ChatGPT';},async execute(){return {model:'synthetic',output:JSON.stringify({outcome:'blocked',summary:'Synthetic authority unavailable',blockedReason:'Missing approval',findings:[],nextAction:'Operator review'})};}});
+ assert.equal((await provider.executeStage(stageInput)).outcome,'blocked');
+});
+
 test("Codex CLI provider fails closed when the configured auth mode does not match", async () => {
   const previous = process.env.CODEX_CLI_AUTH_MODE;
   process.env.CODEX_CLI_AUTH_MODE = "chatgpt";

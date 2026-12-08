@@ -5,7 +5,7 @@ import path from "node:path";
 import type { ModelProvider, StageExecutionInput, StageExecutionOutput } from "./types.js";
 import { fitStageInputToBudget, largestStageInputSections, stageInputBudget, type StageInputBudgetResult } from "./input-budget.js";
 
-export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "refusal" | "unknown";
+export type ProviderFailureKind = "provider_outage" | "rate_limited" | "model_unavailable" | "authentication" | "account_quota" | "configuration" | "input_too_large" | "refusal" | "unverified_output" | "unknown";
 export interface ProviderFallbackCandidate { provider: string; model?: string; fleetApproved?: boolean; dataPolicy?: string; }
 export interface ProviderFallbackAttempt { provider: string; model?: string; attempt: number; attemptId: string; latencyMs?: number; outcome: "completed" | "failed" | "skipped"; failureKind?: ProviderFailureKind; reason?: string; }
 export interface ProviderFallbackPolicy { chains: Record<string, ProviderFallbackCandidate[]>; maxRetries: number; circuitFailureThreshold: number; circuitCooldownMs: number; allowQuotaFallback: boolean; }
@@ -44,7 +44,7 @@ export function classifyProviderFailure(error: unknown): ProviderExecutionError 
     const exitInfo = codexDiagnostic.exitCode !== undefined
       ? ` [exit ${codexDiagnostic.exitCode}]`
       : codexDiagnostic.signal ? ` [${codexDiagnostic.signal}]` : "";
-    const detail = codexDiagnostic.stderrExcerpt ? ` Detail: ${codexDiagnostic.stderrExcerpt.slice(0, 500)}` : "";
+    const detail = kind !== "unverified_output" && codexDiagnostic.stderrExcerpt ? ` Detail: ${codexDiagnostic.stderrExcerpt.slice(0, 500)}` : "";
     return new ProviderExecutionError(kind, `Codex CLI ${codexDiagnostic.category.replaceAll("_", " ")}${exitInfo} (diagnostic ${codexDiagnostic.digest.slice(0, 12)}).${detail}`, status, code);
   }
   if (error instanceof APIConnectionTimeoutError) return new ProviderExecutionError("provider_outage", "Provider request timed out.", status, code);
@@ -109,6 +109,7 @@ function codexDiagnosticKind(category: string): ProviderFailureKind {
   if (category === "model_unavailable") return "model_unavailable";
   if (category === "configuration") return "configuration";
   if (["spawn_unavailable", "timeout", "transport", "service_unavailable"].includes(category)) return "provider_outage";
+  if (["schema_or_usage", "process_exit", "output_limit"].includes(category)) return "unverified_output";
   return "unknown";
 }
 
@@ -190,7 +191,7 @@ export async function executeWithProviderFallback(input: {
     } catch (error) {
       const failure = classifyProviderFailure(error);
       attempts.push(attemptRecord(input.stageInput, candidate, 0, "failed", failure.kind, failure.message));
-      if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal") throw attachAttempts(failure, attempts);
+      if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal" || failure.kind === "unverified_output") throw attachAttempts(failure, attempts);
       lastError = failure;
       continue;
     }
@@ -208,7 +209,7 @@ export async function executeWithProviderFallback(input: {
         const failure = classifyProviderFailure(error);
         attempts.push({ ...attemptRecord(input.stageInput, candidate, retry, "failed", failure.kind, failure.message), latencyMs: performance.now() - invocationStarted });
         lastError = failure;
-        if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal") throw attachAttempts(failure, attempts);
+        if (failure.kind === "authentication" || failure.kind === "configuration" || failure.kind === "refusal" || failure.kind === "unverified_output") throw attachAttempts(failure, attempts);
         const state = circuits.get(circuitKey) ?? { failures: 0 };
         // An unclassified failure gets one retry and counts toward this
         // host's circuit (the shared account-wide availability is unchanged).

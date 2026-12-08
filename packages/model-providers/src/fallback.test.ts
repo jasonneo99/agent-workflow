@@ -125,6 +125,16 @@ test("outage retries are bounded and preserve deterministic attempt identities b
   assert.equal(new Set(result.attempts.map((attempt) => attempt.attemptId)).size, 3);
 });
 
+test('ambiguous native CLI diagnostics never retry, route or open the outage circuit',async()=>{
+ for(const category of ['process_exit','schema_or_usage','output_limit']){
+  resetProviderFallbackCircuits();const counter={calls:0};let backups=0;
+  const error=Object.assign(new Error('private sentinel'),{diagnostic:{source:'codex-cli',category,digest:'d'.repeat(64),stderrExcerpt:'private sentinel'}});
+  const execute=()=>executeWithProviderFallback({providerId:'codex-cli',stageInput,policy:policy({'codex-cli':[{provider:'backup',fleetApproved:true,dataPolicy:'approved'}]},{maxRetries:3,circuitFailureThreshold:1}),circuitStatePath:null,providerFactory:id=>{if(id==='codex-cli')return failure(id,error,counter);backups++;return success(id);}});
+  for(let i=0;i<2;i++)await assert.rejects(execute,error=>{const result=error as ProviderExecutionError;assert.equal(result.kind,'unverified_output');assert.equal(result.attempts.length,1);assert.doesNotMatch(result.message,/private sentinel/);return true;});
+  assert.equal(counter.calls,2);assert.equal(backups,0);
+ }
+});
+
 test("authentication and configuration failures never retry or route", async () => {
   resetProviderFallbackCircuits();
   let backupCalls = 0;
