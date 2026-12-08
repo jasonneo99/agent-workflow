@@ -375,3 +375,20 @@ changes nothing therefore completes as a verified no-change result even when
 the wider suite has unrelated failures. A repair stage that writes before
 running a check, or any stage once the run has written, has no baseline for it,
 so that check's failures stay the item's.
+
+### Refused commands that do not block a stage
+
+A refused command blocks its stage until it has a successful receipt, with two
+exceptions, recorded together in one advisory receipt for the stage:
+
+- a refused read-only command (`read_rejection_advisory`), because nothing it
+  could have changed is left undone;
+- a refused local Git change that the prepared runtime owns, such as
+  `git submodule update`, `add`, `commit`, `checkout`, `reset` or `stash`
+  (`runtime_git_rejection_advisory` when it is the only kind). Nothing ran, and
+  the runtime checks out submodules and stages, commits and integrates the
+  run's writes itself. The agent sees the refusal in its round's results.
+
+A refusal by a project's blocked pattern, a command outside the allowlist, a
+remote effect such as `git push`, a global Git option such as `git -c`, and any
+pending approval still block.

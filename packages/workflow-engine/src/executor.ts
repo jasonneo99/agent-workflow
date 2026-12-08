@@ -47,7 +47,7 @@ import { providerWithInfluence, stageContextInfluence } from "./context-influenc
 import { promptPersonalizationRequirementsHash, selectPromptPersonalization } from "../../learning-loop/src/runtime.js";
 import { actionIdempotencyKey, hashText, normalizeActionText, recordBoundedReactLoopReceipt } from "./action-receipts.js";
 import { fileWriteRejectionRecovered } from "./file-mutation-retry.js";
-import { advisoryReadRejection } from "./read-rejection.js";
+import { advisoryCommandRejection, advisoryRejectionReceipt } from "./read-rejection.js";
 export { isRecoverableFileMutationFailure } from "./file-mutation-retry.js";
 export { actionIdempotencyKey, buildBoundedReactLoopReceiptContent } from "./action-receipts.js";
 import { evaluateActionApprovalRule, evaluateActionRiskAutoApproval, type ActionApprovalRuleMatch } from "../../policy-engine/src/index.js";
@@ -1587,13 +1587,11 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         const type = typeof action === "object" && action && "type" in action ? String(action.type) : "";
         if (type === "file_read_rejected") return false;
         if (type === "file_write_rejected" && fileWriteRejectionRecovered(actionResults, action)) return false;
-        if (advisoryReadRejection(action)) return false;
+        if (advisoryCommandRejection(action)) return false;
         return type.endsWith("_approval_pending") || type.endsWith("_rejected") || type.includes("_side_effect_");
       });
-      const advisoryReads = actionResults.filter(advisoryReadRejection) as Array<{ commandLine: string; error?: string }>;
-      if (advisoryReads.length > 0) await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, actionType: "read_rejection_advisory", target: task.stageId,
-        summary: `${advisoryReads.length} refused read-only command(s) did not block the stage: nothing they could have changed is left undone.`,
-        artifactKind: "read_rejection_advisory", artifactContent: { commands: advisoryReads.map((read) => ({ commandLine: read.commandLine, error: read.error })) } });
+      const advisoryRejections = advisoryRejectionReceipt(actionResults);
+      if (advisoryRejections) await recordRunAction({ runId: task.runId, taskId: task.taskId, agentId: task.agentId, target: task.stageId, ...advisoryRejections });
       if (incompleteActions.length > 0) {
         await blockWorkflowTask({
           taskId: task.taskId,
