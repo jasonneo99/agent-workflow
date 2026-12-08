@@ -53,3 +53,43 @@ test("kept code importing an excluded code module is refused; asset imports are 
   assert.throws(() => assertExcludedSourceCoverage({ profile: "web", kept, excluded: ["src/lazy.cts"] }), /src\/lazy\.cts/u);
   assert.doesNotThrow(() => assertExcludedSourceCoverage({ profile: "web", kept, excluded: ["src/icon.svg", "docs/notes.rst"] }));
 });
+
+async function testLoadFixture(extraSourcePaths: string[]) {
+  const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "source-coverage-test-")));
+  await fs.mkdir(path.join(cwd, "roles", "backup", "files"), { recursive: true }); await fs.mkdir(path.join(cwd, "tests"));
+  await fs.writeFile(path.join(cwd, "roles", "backup", "files", "run-backup"), "#!/bin/sh\necho synthetic\n");
+  await fs.writeFile(path.join(cwd, "roles", "backup", "files", "unit.timer"), "[Timer]\n");
+  await fs.writeFile(path.join(cwd, "tests", "test_backup.py"),
+    'from pathlib import Path\nSCRIPT = Path(__file__).parents[1] / "roles/backup/files/run-backup"\n# mentions roles/backup/files/unit.timer only in prose\n');
+  const project = projectConfigSchema.parse({ project: { name: "synthetic-project" }, execution: { environments: {
+    profiles: { test: { platform: "linux/amd64", image: `python@sha256:${"b".repeat(64)}`, source_paths: ["roles", "tests", ...extraSourcePaths],
+      dependency_paths: [], source_extensions: [".py"], readiness: [{ argv: ["python3", "--version"] }], verification: [] } }, default_profile: "test"
+  } }, actions: { allowed_commands: [ENVIRONMENT_COMMAND, "python3 --version"], command_timeout_ms: 30_000 } });
+  return { cwd, project, cleanup: () => fs.rm(cwd, { recursive: true, force: true }) };
+}
+
+test("a container profile that drops a file its tests load by literal path fails preparation naming the file and the fix", async () => {
+  const f = await testLoadFixture([]); try {
+    await assert.rejects(planRunEnvironment({ ...f, context: { runId: "coverage-4" } }),
+      /drops tracked files that its tests load by path: roles\/backup\/files\/run-backup \(loaded by tests\/test_backup\.py\)\. List each path in this profile's source_paths\./u);
+  } finally { await f.cleanup(); }
+});
+
+test("listing a test-loaded file explicitly keeps it and removes it from the recorded exclusions", async () => {
+  const f = await testLoadFixture(["roles/backup/files/run-backup"]); try {
+    const plan = await planRunEnvironment({ ...f, context: { runId: "coverage-5" } });
+    assert.ok(plan.sourceFiles.some(file => file.path === "roles/backup/files/run-backup"));
+    assert.deepEqual(plan.excludedSourceFiles, { count: 1, sample: ["roles/backup/files/unit.timer"] });
+  } finally { await f.cleanup(); }
+});
+
+test("only exact quoted paths in test files count; prose, non-test files and computed paths do not refuse", () => {
+  const excluded = ["roles/x/files/tool", "docs/guide.rst"];
+  assert.doesNotThrow(() => assertExcludedSourceCoverage({ profile: "py", excluded, kept: [
+    { path: "tests/test_docs.py", body: Buffer.from('# see roles/x/files/tool\nPath("roles") / "x" / "files" / "tool"\n') },
+    { path: "scripts/build.py", body: Buffer.from('open("roles/x/files/tool")\n') }
+  ] }));
+  assert.throws(() => assertExcludedSourceCoverage({ profile: "py", excluded, kept: [
+    { path: "src/guide.spec.ts", body: Buffer.from("readFileSync('./docs/guide.rst')\n") }
+  ] }), /docs\/guide\.rst \(loaded by src\/guide\.spec\.ts\)\. List each path in this profile's source_paths, or add \.rst to its source_extensions\./u);
+});
