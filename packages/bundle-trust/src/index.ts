@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, sign, verify } from "nod
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildBundleManifest, compareBundleManifests, loadCommittedBundleManifest, type BundleManifest } from "../../agent-registry/src/manifest.js";
+import { buildBundleManifest, bundleIntegrityRoots, compareBundleManifests, loadCommittedBundleManifest, type BundleManifest } from "../../agent-registry/src/manifest.js";
 
 export type BundleTrustStatus = "trusted" | "valid-untrusted" | "unsigned" | "modified" | "expired" | "incompatible" | "invalid";
 export type BundleTrustPolicy = "allow" | "warn" | "require";
@@ -32,6 +32,8 @@ export interface BundleTrustStore {
 }
 
 export interface BundleVerification {
+  integrityScope?: "definitions-only" | "explicit-payload-v1";
+  integrityRoots?: string[];
   status: BundleTrustStatus;
   trusted: boolean;
   bundleId: string;
@@ -207,6 +209,8 @@ export function verifyBundleSignature(input: {
 }): BundleVerification {
   const policy = input.policy ?? "allow";
   const base = {
+    integrityScope: input.manifest.integrity?.scope ?? "definitions-only" as const,
+    integrityRoots: input.manifest.integrity?.roots ?? [],
     bundleId: input.manifest.bundle.id,
     bundleVersion: input.manifest.bundle.version,
     manifestChecksum: input.manifest.checksum.value,
@@ -255,6 +259,9 @@ export function verifyBundleSignature(input: {
     }
   }
   const trusted = status === "trusted";
+  reasons.push(input.manifest.integrity
+    ? "Integrity covers the explicitly selected payload roots; omitted files and script behavior are not verified."
+    : "Integrity covers agent/workflow definitions only; scripts, skills and dependencies are not covered.");
   const allowed = policy === "allow" ? !["modified", "invalid", "incompatible"].includes(status) : policy === "warn" ? !["modified", "invalid", "incompatible"].includes(status) : trusted;
   return {
     ...base,
@@ -290,7 +297,7 @@ export async function writeBundleTrustStore(store: BundleTrustStore, filePath = 
 export async function verifyBundle(rootDir: string, policy: BundleTrustPolicy = normalizePolicy(process.env.AGENTFLOW_BUNDLE_TRUST_POLICY)): Promise<BundleVerification> {
   const committed = await loadCommittedBundleManifest(rootDir);
   if (!committed) throw new Error("Bundle manifest is missing.");
-  const actual = await buildBundleManifest(rootDir);
+  const actual = await buildBundleManifest(rootDir, { integrityRoots: bundleIntegrityRoots(committed) });
   const modified = compareBundleManifests(committed, actual).length > 0;
   let signature: BundleSignature | undefined;
   try { signature = JSON.parse(await fs.readFile(path.join(rootDir, "agent-workflow.bundle.sig.json"), "utf8")) as BundleSignature; } catch {}

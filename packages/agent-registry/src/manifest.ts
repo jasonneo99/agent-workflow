@@ -6,6 +6,7 @@ import { loadAgentRecords, loadWorkflowRecords } from "./loaders.js";
 
 export interface BundleManifest {
   schemaVersion: 1;
+  integrity?: { scope: "explicit-payload-v1"; roots: string[] };
   bundle: {
     id: string;
     name: string;
@@ -42,6 +43,7 @@ export interface BundleManifestEntry {
 export interface BundleManifestFile {
   path: string;
   checksum: string;
+  mode?: number;
 }
 
 export interface BundleMigrationNote {
@@ -52,7 +54,9 @@ export interface BundleMigrationNote {
 
 const manifestPath = "agent-workflow.bundle.json";
 
-export async function buildBundleManifest(rootDir: string): Promise<BundleManifest> {
+export async function buildBundleManifest(rootDir: string, options: { integrityRoots?: string[] } = {}): Promise<BundleManifest> {
+  const roots = options.integrityRoots;
+  const payload = roots === undefined ? [] : await loadPayloadFiles(rootDir, roots);
   const packageJson = JSON.parse(await fs.readFile(path.join(rootDir, "package.json"), "utf8")) as {
     version?: string;
     repository?: { url?: string };
@@ -60,10 +64,12 @@ export async function buildBundleManifest(rootDir: string): Promise<BundleManife
   };
   const agents = await loadAgentRecords(rootDir);
   const workflows = await loadWorkflowRecords(rootDir);
-  const files = await loadBundleFiles(rootDir);
+  const definitions = await loadBundleFiles(rootDir);
+  const files = [...new Map([...definitions, ...payload].map(file => [file.path,file])).values()].sort((a,b)=>a.path.localeCompare(b.path));
 
   return {
     schemaVersion: 1,
+    ...(roots === undefined ? {} : { integrity: { scope: "explicit-payload-v1" as const, roots: [...new Set(roots)].sort() } }),
     bundle: {
       id: "agent-workflow-core",
       name: "Agent Workflow Core Bundle",
@@ -83,7 +89,7 @@ export async function buildBundleManifest(rootDir: string): Promise<BundleManife
     },
     checksum: {
       algorithm: "sha256",
-      value: checksumEntries(files.map((file) => `${file.path}:${file.checksum}`))
+      value: checksumEntries(files.map((file) => `${file.path}:${file.mode === undefined ? "" : `${file.mode}:`}${file.checksum}`))
     },
     agents: agents.map((record) => ({
       id: record.value.id,
@@ -118,6 +124,12 @@ export async function loadCommittedBundleManifest(rootDir: string): Promise<Bund
   }
 }
 
+export function bundleIntegrityRoots(manifest: BundleManifest): string[] | undefined {
+  if (manifest.integrity === undefined) return undefined;
+  if (!manifest.integrity || manifest.integrity.scope !== "explicit-payload-v1" || !Array.isArray(manifest.integrity.roots) || !manifest.integrity.roots.length) throw new Error("Unsupported or incomplete bundle integrity scope.");
+  return manifest.integrity.roots;
+}
+
 export async function writeBundleManifest(rootDir: string, manifest: BundleManifest): Promise<string> {
   const outputPath = path.join(rootDir, manifestPath);
   await fs.writeFile(outputPath, `${formatBundleManifest(manifest)}\n`, "utf8");
@@ -130,6 +142,7 @@ export function formatBundleManifest(manifest: BundleManifest): string {
 
 export function compareBundleManifests(expected: BundleManifest, actual: BundleManifest): string[] {
   const errors: string[] = [];
+  if (JSON.stringify(expected.integrity ?? null) !== JSON.stringify(actual.integrity ?? null)) errors.push("bundle integrity scope mismatch");
   if (expected.schemaVersion !== actual.schemaVersion) {
     errors.push(`bundle manifest schema version mismatch: committed ${expected.schemaVersion}, current ${actual.schemaVersion}`);
   }
@@ -161,6 +174,32 @@ async function loadBundleFiles(rootDir: string): Promise<BundleManifestFile[]> {
     path: path.relative(rootDir, file).split(path.sep).join("/"),
     checksum: await sha256File(file)
   })));
+}
+
+/** Reviewed payload inventory, never an execution or installation permission. */
+async function loadPayloadFiles(rootDir: string, roots: string[]): Promise<BundleManifestFile[]> {
+  if (!Array.isArray(roots) || !roots.length || roots.length > 100) throw new Error("Payload integrity requires 1–100 explicit relative roots.");
+  const base = await fs.realpath(rootDir);
+  const files = new Map<string,BundleManifestFile>();
+  const visit = async (relative:string):Promise<void> => {
+    const absolute=path.join(base,relative),stat=await fs.lstat(absolute);
+    if(stat.isSymbolicLink())throw new Error("Payload integrity refuses symbolic links.");
+    if(stat.isDirectory()){
+      for(const name of (await fs.readdir(absolute)).sort())await visit(`${relative}/${name}`);
+    }else if(stat.isFile()){
+      if(files.size>=10000||stat.size>16*1024*1024)throw new Error("Payload integrity inventory exceeds its bounded file limits.");
+      files.set(relative,{path:relative,checksum:await sha256File(absolute),mode:stat.mode&0o7777});
+    }else throw new Error("Payload integrity requires regular files and directories.");
+  };
+  for(const root of roots){
+    if(typeof root!=="string"||!root||path.isAbsolute(root)||root.includes("\\")||root.split("/").some(part=>!part||part==="."||part==="..")
+      ||root==="agent-workflow.bundle.json"||root==="agent-workflow.bundle.sig.json")throw new Error("Invalid payload integrity root.");
+    // Check intermediate components too; a selected file may have a symlink parent.
+    const parts=root.split("/");
+    for(let i=1;i<parts.length;i++)if((await fs.lstat(path.join(base,...parts.slice(0,i)))).isSymbolicLink())throw new Error("Payload integrity refuses symbolic links.");
+    await visit(root);
+  }
+  return [...files.values()];
 }
 
 async function sha256File(filePath: string): Promise<string> {

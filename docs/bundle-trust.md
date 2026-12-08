@@ -2,6 +2,31 @@
 
 Agent Workflow verifies bundle integrity, origin, compatibility, and signer trust independently from project execution permission. A valid signature proves which key signed an unchanged manifest; it does not grant commands, writes, network access, or wide-open autonomy.
 
+Legacy manifests cover agent and workflow YAML, not the complete runtime,
+skills, scripts, or installed dependencies. A trusted legacy signature must not
+be presented as verification of those additional files.
+
+The manifest builder accepts explicit payload roots through
+`buildBundleManifest(rootDir, { integrityRoots: [...] })`. Its signed
+`integrity.scope` is `explicit-payload-v1`. Verification re-enumerates those
+roots and binds their file bytes and permission modes, including added or
+removed files. Roots must be relative regular files or directories; symlinks
+and special files are refused. Review the roots before signing: omitted
+payload remains outside the signature's coverage. Signing does not review
+script behavior or grant its requested permissions.
+
+Use `agentflow bundle-manifest --integrity-root skills scripts package.json
+dependency-record.json --write` against a reviewed staging directory. Later
+manifest regeneration preserves the selected roots; signing and verification
+use that same scope. This example names a shipped dependency record explicitly;
+it does not create or audit one.
+
+Release-pipeline adoption is separate. Generate the manifest against the
+actual staged package, including a shipped dependency record; npm normally
+omits `package-lock.json`. Do not sign a checkout inventory and assume it
+matches the published package. No host skill installation, dependency fetching,
+trust-store change, or payload activation occurs during manifest verification.
+
 ## Verify
 
 ```bash

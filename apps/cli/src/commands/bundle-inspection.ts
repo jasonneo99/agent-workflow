@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Command } from "commander";
-import { loadCommittedBundleManifest, buildBundleManifest, formatBundleManifest, writeBundleManifest } from "../../../../packages/agent-registry/src/manifest.js";
+import { loadCommittedBundleManifest, buildBundleManifest, bundleIntegrityRoots, formatBundleManifest, writeBundleManifest } from "../../../../packages/agent-registry/src/manifest.js";
 import { runDefinitionContractTests, formatContractTestReport } from "../../../../packages/contract-tests/src/index.js";
 import { providerFromEnv } from "../../../../packages/model-providers/src/index.js";
 import { normalizeProviderRef } from "../reference-resolution.js";
@@ -58,8 +58,10 @@ export function registerBundleInspectionCommands(
     .command("bundle-manifest")
     .description("Print or write the versioned reusable agent/workflow bundle manifest")
     .option("--write", "write agent-workflow.bundle.json")
-    .action(async (options: { write?: boolean }) => {
-      const manifest = await buildBundleManifest(rootDir);
+    .option("--integrity-root <paths...>", "reviewed relative payload files or directories to include")
+    .action(async (options: { write?: boolean; integrityRoot?: string[] }) => {
+      const existing = await loadCommittedBundleManifest(rootDir);
+      const manifest = await buildBundleManifest(rootDir, { integrityRoots: options.integrityRoot ?? (existing ? bundleIntegrityRoots(existing) : undefined) });
       if (options.write) {
         const outputPath = await writeBundleManifest(rootDir, manifest);
         console.log(`Wrote ${path.relative(rootDir, outputPath)}`);

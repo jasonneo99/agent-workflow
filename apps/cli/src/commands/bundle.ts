@@ -1,7 +1,7 @@
 import type { CliContext } from "../lib/context.js";
 import type { Command } from "commander";
 import { writeProjectBundleState } from "../lib/builders-bundle.js";
-import { buildBundleManifest, compareBundleManifests, loadCommittedBundleManifest } from "../../../../packages/agent-registry/src/manifest.js";
+import { buildBundleManifest, bundleIntegrityRoots, compareBundleManifests, loadCommittedBundleManifest } from "../../../../packages/agent-registry/src/manifest.js";
 import { type ProjectBundleState, bundleTrustStorePath, publicKeyFingerprint, readBundleTrustStore, signBundleManifest, writeBundleTrustStore } from "../../../../packages/bundle-trust/src/index.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -38,7 +38,7 @@ export function registerBundleCommands(program: Command, ctx: CliContext): void 
       if (options.expiresAt && !Number.isFinite(Date.parse(options.expiresAt))) throw new Error("--expires-at must be an ISO-8601 timestamp");
       const manifest = await loadCommittedBundleManifest(ctx.rootDir);
       if (!manifest) throw new Error("Bundle manifest is missing.");
-      const current = await buildBundleManifest(ctx.rootDir);
+      const current = await buildBundleManifest(ctx.rootDir, { integrityRoots: bundleIntegrityRoots(manifest) });
       const drift = compareBundleManifests(manifest, current);
       if (drift.length) throw new Error(`Refusing to sign a modified bundle: ${drift.join("; ")}`);
       const signature = signBundleManifest({ manifest, privateKey: await fs.readFile(path.resolve(options.privateKey), "utf8"), signerId: options.signer, expiresAt: options.expiresAt });
