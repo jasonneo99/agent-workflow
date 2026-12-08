@@ -357,7 +357,14 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
       // chains (which may also override the original model tier).
       const configuredFallbackPolicy = providerFallbackPolicyFromEnv();
       const fallbackPolicy = strictProviderIds === undefined ? configuredFallbackPolicy : { ...configuredFallbackPolicy, chains: {} };
-      const guardProviderCalls=createProviderCallGuard(fallbackPolicy);
+      const guardProviderCalls=createProviderCallGuard(fallbackPolicy,{observe:async observation=>{
+        await assertLeaseOwned();
+        await recordRunAction({runId:task.runId,taskId:task.taskId,agentId:task.agentId,
+          actionType:'provider_dispatch_observation',target:observation.providerId,
+          summary:`Provider invocation ${observation.phase}; this observation grants no execution or acceptance authority.`,
+          artifactKind:'provider_dispatch_observation',artifactContent:{...observation,stageId:task.stageId,workflowId:task.workflowId},
+          idempotencyKey:`provider-dispatch-${observation.invocationId}-${observation.phase}`});
+      }});
       const guardedProviderFactory = Object.assign((providerId: string) => {
         if (strictProviderIds !== undefined && !strictProviderIds.has(providerId)) {
           throw new Error(`Provider ${providerId} is outside the worker's strict authorization`);
