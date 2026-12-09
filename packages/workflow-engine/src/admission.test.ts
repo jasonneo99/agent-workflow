@@ -64,11 +64,10 @@ if(!scenario){
   assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,['src/feature.py','src/other.py']),[],'An uncovered code path keeps the full profile checks');
   assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,['NOTES.md']),[],'A notes-only change selects no recipe');
   assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,[]),[],'No writes yet keeps the full profile checks');
-  const {coveringRecipeBrief}=await import('./run-preparation.js');
-  const brief=coveringRecipeBrief(project,{runId:'synthetic-run'});
-  assert.match(brief,/src\/feature\.py, tests\/test_feature\.py need only: python3 -m unittest discover -s tests -p test_feature\.py -v/u,'The brief names the covered paths and their focused check');
+  const {coveringRecipeChecks}=await import('./run-preparation.js');
+  assert.deepEqual(coveringRecipeChecks(project,{runId:'synthetic-run'}),[{paths:['src/feature.py','tests/test_feature.py'],commands:[focused]}],'Usable recipes are offered with their covered paths');
   const revoked=structuredClone(project);revoked.actions.allowed_commands=[full];
-  assert.equal(coveringRecipeBrief(revoked,{runId:'synthetic-run'}),'','A recipe without command authority is not offered');
+  assert.deepEqual(coveringRecipeChecks(revoked,{runId:'synthetic-run'}),[],'A recipe without command authority is not offered');
  });
  test('explicit unittest and node recipes retain their declared runners',async()=>{
   const {literalScopeVerificationCommands}=await import('./run-preparation.js');

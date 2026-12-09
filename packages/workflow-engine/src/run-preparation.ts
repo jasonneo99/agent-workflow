@@ -124,13 +124,11 @@ export async function literalScopeVerificationCommands(root:string,project:Proje
  }
  return [...new Set(commands)].filter(command=>{try{assertWorkerCommand(command);assertCommandAllowed(command,project);return true;}catch{return false;}});
 }
-/** Tells an authoring stage which focused recipe checks suffice when every
- * file it writes is covered, matching the runtime gate. */
-export function coveringRecipeBrief(project:ProjectConfig,context:EnvironmentContext):string{
- const recipes=declaredScopeRecipes(project,(project.actions.verification_recipes??[]).flatMap(recipe=>[...recipe.source_paths,...recipe.test_paths]),context);
- if(!recipes.length)return '';
- return '\n## Focused checks for covered changes\n'+recipes.map(recipe=>`- Writes limited to ${[...new Set([...recipe.source_paths,...recipe.test_paths])].join(', ')} need only: ${recipe.commands.join('; ')}`).join('\n')
-  +'\nMarkdown notes do not count as writes here. When every file you write is covered this way, run those focused checks after your last write; the broader profile checks above are then not required for this stage.\n';
+/** Usable owner recipes an authoring stage may satisfy instead of the full
+ * profile checks, matching coveredScopeVerificationCommands. */
+export function coveringRecipeChecks(project:ProjectConfig,context:EnvironmentContext):{paths:string[];commands:string[]}[]{
+ return declaredScopeRecipes(project,(project.actions.verification_recipes??[]).flatMap(recipe=>[...recipe.source_paths,...recipe.test_paths]),context)
+  .map(recipe=>({paths:[...new Set([...recipe.source_paths,...recipe.test_paths])],commands:recipe.commands}));
 }
 /** Outside verifier and repair-commit stages a recipe narrows the required
  * checks only when declared recipes cover every changed path; Markdown notes

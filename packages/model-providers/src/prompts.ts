@@ -202,7 +202,16 @@ function requiredVerificationPrompt(input: StageExecutionInput): string[] {
     ...commands.slice(0, 16).map(command => `- ${command}`),
     ...(commands.length > 16 ? [`- and ${commands.length - 16} more listed in the compiled brief`] : []),
     "If this stage changes source, request each of these exact commands after your last file change, in addition to any narrower checks you choose. The stage cannot finish until every one has a fresh passing receipt for the final source; a narrower, substitute or earlier run does not count. Every command still passes ordinary policy and approval gates.",
+    ...focusedRecipePrompt(input.focusedRecipeChecks ?? []),
     ""
+  ];
+}
+
+function focusedRecipePrompt(recipes: { paths: string[]; commands: string[] }[]): string[] {
+  if (!recipes.length) return [];
+  return [
+    "Owner-declared exception, applied by the same runtime gate: when every file this stage writes is covered by one recipe below (Markdown notes do not count as writes), that recipe's focused checks replace the list above, and only they need fresh passing receipts after your last file change. If any written file is outside them, the full list above applies.",
+    ...recipes.slice(0, 8).map(recipe => `- files: ${recipe.paths.slice(0, 20).join(", ")}; checks: ${recipe.commands.slice(0, 8).join("; ")}`)
   ];
 }
 

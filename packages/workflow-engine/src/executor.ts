@@ -33,7 +33,7 @@ import { loadProjectConfig } from "../../agent-registry/src/loaders.js";
 import { admitManagedGitCommand, assertCommandAllowed, commandSerializationResource, executeAllowedCommand, type CommandExecutionResult } from "../../local-tools/src/command-executor.js";
 import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js';
 import { assertRepairCommitEnabled, createRepairCheckpoint, createCurrentRevisionCheckpoint, repairChangedFiles, repairCommitBaseline, repairVerifierPolicy, verifyRepairCheckpoint, type RepairCheckpoint } from "../../run-environments/src/repair-checkpoint.js";
-import {prepareTaskExecution,literalScopeVerificationCommands,coveredScopeVerificationCommands,coveringRecipeBrief,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
+import {prepareTaskExecution,literalScopeVerificationCommands,coveredScopeVerificationCommands,coveringRecipeChecks,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
 import {integratePreparedSource} from './source-integration.js';
 import { commandDelta, commandFailureDelta, type StateDelta } from "../../model-providers/src/state-deltas.js";
 import { classifyProviderFailure, executeWithProviderFallback, providerFallbackPolicyFromEnv, ProviderExecutionError, providerFromEnv, type ProviderFallbackAttempt, type StageInputBudgetResult } from "../../model-providers/src/index.js";
@@ -309,12 +309,12 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
         ...task,
         projectRootUri: localProjectRootUri,
         stagePattern,
-        requiredVerificationCommands:preparation?.commands,
+        requiredVerificationCommands:preparation?.commands,focusedRecipeChecks:preparation?coveringRecipeChecks(project,{runId:task.runId,taskId:task.taskId,workflowId:task.workflowId,stageId:task.stageId}):undefined,
         projectConfig: project,
         modelTier: (task.modelTier as "fast" | "standard" | "reasoning") ?? undefined
       };
       if(preparation?.workspace)stageInput.compiledBrief += `\nCurrent project instruction snapshots are read-only inputs under ${preparation.workspace.contextRoot}/. This is the run-owned checkout; the runtime manages ownership, test environments, commits and final source integration.\n`;
-      if(preparation?.commands.length)stageInput.compiledBrief += '\n## Required literal candidate verification\n'+preparation.commands.map(command=>'- '+command).join('\n')+'\nThese are the runtime-selected checks for this source scope. Wildcards in environment profile declarations are selectors, not executable requests. Preserve any additional check explicitly required by the original task; do not substitute a broad profile suite for these candidate checks.\n'+(stagePattern.type==='verifier'?'':coveringRecipeBrief(project,{runId:task.runId,taskId:task.taskId,workflowId:task.workflowId,stageId:task.stageId}));
+      if(preparation?.commands.length)stageInput.compiledBrief += '\n## Required literal candidate verification\n'+preparation.commands.map(command=>'- '+command).join('\n')+'\nThese are the runtime-selected checks for this source scope. Wildcards in environment profile declarations are selectors, not executable requests. Preserve any additional check explicitly required by the original task; do not substitute a broad profile suite for these candidate checks.\n';
       if (task.executorSnapshot) {
         const assertExecutorAuthority = await createRenewingStageAuthority({ projectId: task.projectRootUri, runId: task.runId, stageId: task.stageId, workflowId: task.workflowId, agentId: task.agentId, providerId: "executor", project, evidence: task.compiledBrief || task.stageGoal, leaseSeconds, assertLeaseOwned });
         await assertExecutorAuthority(true);

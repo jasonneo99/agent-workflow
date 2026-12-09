@@ -54,6 +54,8 @@ export interface StageExecutionInput {
   remainingStageIds?: string[];
   /** Literal checks selected by prepared runtime policy, never model output. */
   requiredVerificationCommands?: string[];
+  /** Owner recipes whose focused checks replace the list above when they cover every write. */
+  focusedRecipeChecks?: { paths: string[]; commands: string[] }[];
   /** Resolved local checkout used only by providers that support governed read-only inspection. */
   projectRootUri?: string;
   projectConfig: ProjectConfig;

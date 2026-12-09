@@ -230,8 +230,9 @@ has written; Markdown notes carry no behavior and do not count. If any written
 code path is uncovered, or nothing has been written yet, the stage keeps the
 profile's checks, including any full suite. This lets a project whose full suite
 cannot run on a host still author covered changes against focused checks.
-The authoring brief lists each usable recipe's covered paths and focused checks,
-so the agent knows which checks suffice before it writes.
+The stage prompt's required-verification section lists each usable recipe's
+covered paths and focused checks as an exception to the full list, so the agent
+knows which checks suffice before it writes.
 
 ## Reproducibility and isolation
 

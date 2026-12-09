@@ -490,4 +490,10 @@ test("an implement stage sees its required checks even when a long brief drops t
   assert.ok(!buildStagePrompt({ ...input, requiredVerificationCommands: [] }).includes("Required verification for this run's source scope"));
   assert.ok(!buildStagePrompt({ ...input, executionPipeline: { required: true, sourceChanges: false } }).includes("Required verification for this run's source scope"));
   assert.ok(!buildStagePrompt({ ...input, stagePattern: { ...input.stagePattern, type: "verifier" as const } }).includes("Required verification for this run's source scope"));
+  assert.ok(!section.includes("Owner-declared exception"), "No recipe means no exception");
+  const focused = buildStagePrompt({ ...input, focusedRecipeChecks: [{ paths: ["src/feature.py", "tests/test_feature.py"], commands: ["npm run test:feature"] }] })
+    .split("Required verification for this run's source scope")[1]?.split("Compiled project/workflow brief:")[0] ?? "";
+  assert.match(focused, /Owner-declared exception/u);
+  assert.match(focused, /^- files: src\/feature\.py, tests\/test_feature\.py; checks: npm run test:feature$/mu);
+  assert.match(focused, /If any written file is outside them, the full list above applies/u);
 });
