@@ -224,6 +224,13 @@ and declared behavioral checks there. Unchanged test inputs need no write grant;
 the recipe never expands the task's authorized writes. Covered paths use that
 runner, while uncovered paths retain focused command inference.
 
+An authoring stage that is neither a verifier nor a repair commit narrows its
+required checks to recipes only when declared recipes cover every path the run
+has written; Markdown notes carry no behavior and do not count. If any written
+code path is uncovered, or nothing has been written yet, the stage keeps the
+profile's checks, including any full suite. This lets a project whose full suite
+cannot run on a host still author covered changes against focused checks.
+
 ## Reproducibility and isolation
 
 - The recipe includes the normalized profile, Docker context, pinned base image,

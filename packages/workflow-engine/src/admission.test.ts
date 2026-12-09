@@ -56,6 +56,15 @@ if(!scenario){
    assert.deepEqual(await literalScopeVerificationCommands(root,project,['tests/test_future.py'],context),[script],'An owner-declared future test needs no fabricated baseline file');
   }finally{await fs.rm(root,{recursive:true,force:true});}
  });
+ test('authoring stages narrow to recipes only when recipes cover every changed path',async()=>{
+  const {coveredScopeVerificationCommands}=await import('./run-preparation.js');
+  const focused='python3 -m unittest discover -s tests -p test_feature.py -v',full='python3 -m unittest discover -s tests -v';
+  const project=projectConfigSchema.parse({project:{name:'Synthetic covered scope'},execution:{environments:{default_profile:'portable',profiles:{portable:{kind:'native',platform:`${process.platform}/${process.arch==='x64'?'amd64':process.arch}`,source_paths:['src','tests','NOTES.md'],readiness:[{argv:['node','--version']}],verification:[{commands:[full],format:'unittest'},{commands:[focused],format:'unittest'}]}}}},actions:{allowed_commands:[full,focused],verification_recipes:[{source_paths:['src/feature.py'],test_paths:['tests/test_feature.py'],commands:[focused],output_paths:[]}]}});
+  assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,['src/feature.py','tests/test_feature.py','NOTES.md']),[focused],'Covered code plus a Markdown note uses the declared focused check');
+  assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,['src/feature.py','src/other.py']),[],'An uncovered code path keeps the full profile checks');
+  assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,['NOTES.md']),[],'A notes-only change selects no recipe');
+  assert.deepEqual(await coveredScopeVerificationCommands(os.tmpdir(),project,[]),[],'No writes yet keeps the full profile checks');
+ });
  test('explicit unittest and node recipes retain their declared runners',async()=>{
   const {literalScopeVerificationCommands}=await import('./run-preparation.js');
   const commands=['python3 -m unittest tests.test_feature -v','node --test tests/feature.test.mjs'];

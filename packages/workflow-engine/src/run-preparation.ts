@@ -93,7 +93,7 @@ async function prepareProjectArtifacts(task:ClaimedWorkflowTask,root:string,proj
   await assertPhysicalArtifactPath(root,relative);
  }};
 }
-export async function literalScopeVerificationCommands(root:string,project:ProjectConfig,paths:readonly string[],context:EnvironmentContext={runId:'scope-verification'}):Promise<string[]>{
+function declaredScopeRecipes(project:ProjectConfig,paths:readonly string[],context:EnvironmentContext){
  const exact=(relative:string)=>!!relative&&!path.isAbsolute(relative)&&!/^\w:/u.test(relative)&&!/[\\*?\[\]{}\x00-\x1f]/u.test(relative)&&relative.split('/').every(part=>part&&part!=='.'&&part!=='..');
  // Owner-declared runtime recipes support any declared behavioral parser. The
  // Partner's narrower automatic-recovery proposal rules remain separate.
@@ -111,6 +111,10 @@ export async function literalScopeVerificationCommands(root:string,project:Proje
       &&inputs.some(input=>relative===input||relative.startsWith(input+'/')));
    }catch{return false;}
   }));
+ return recipes;
+}
+export async function literalScopeVerificationCommands(root:string,project:ProjectConfig,paths:readonly string[],context:EnvironmentContext={runId:'scope-verification'}):Promise<string[]>{
+ const recipes=declaredScopeRecipes(project,paths,context);
  const commands=recipes.flatMap(recipe=>recipe.commands),covered=new Set(recipes.flatMap(recipe=>[...recipe.source_paths,...recipe.test_paths]));
  for(const relative of paths){
   if(covered.has(relative))continue;
@@ -119,6 +123,14 @@ export async function literalScopeVerificationCommands(root:string,project:Proje
   if(/^[A-Za-z0-9_./-]+\.(?:test|spec)\.[cm]?[jt]s$/u.test(relative))commands.push(`node --import tsx --test ${relative}`);
  }
  return [...new Set(commands)].filter(command=>{try{assertWorkerCommand(command);assertCommandAllowed(command,project);return true;}catch{return false;}});
+}
+/** Outside verifier and repair-commit stages a recipe narrows the required
+ * checks only when declared recipes cover every changed path; Markdown notes
+ * carry no behavior to check. Anything uncovered keeps the profile's checks. */
+export async function coveredScopeVerificationCommands(root:string,project:ProjectConfig,paths:readonly string[],context:EnvironmentContext={runId:'scope-verification'}):Promise<string[]>{
+ const changed=[...new Set(paths)].filter(relative=>!relative.endsWith('.md'));
+ const covered=new Set(declaredScopeRecipes(project,changed,context).flatMap(recipe=>[...recipe.source_paths,...recipe.test_paths]));
+ return changed.length&&changed.every(relative=>covered.has(relative))?literalScopeVerificationCommands(root,project,changed,context):[];
 }
 /** Runtime preparation owns an isolated namespace. It never borrows an old
  * run's source permissions or treats a copied checkout as historical enrollment. */

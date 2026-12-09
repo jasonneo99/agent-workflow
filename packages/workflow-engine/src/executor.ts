@@ -33,7 +33,7 @@ import { loadProjectConfig } from "../../agent-registry/src/loaders.js";
 import { admitManagedGitCommand, assertCommandAllowed, commandSerializationResource, executeAllowedCommand, type CommandExecutionResult } from "../../local-tools/src/command-executor.js";
 import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js';
 import { assertRepairCommitEnabled, createRepairCheckpoint, createCurrentRevisionCheckpoint, repairChangedFiles, repairCommitBaseline, repairVerifierPolicy, verifyRepairCheckpoint, type RepairCheckpoint } from "../../run-environments/src/repair-checkpoint.js";
-import {prepareTaskExecution,literalScopeVerificationCommands,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
+import {prepareTaskExecution,literalScopeVerificationCommands,coveredScopeVerificationCommands,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
 import {integratePreparedSource} from './source-integration.js';
 import { commandDelta, commandFailureDelta, type StateDelta } from "../../model-providers/src/state-deltas.js";
 import { classifyProviderFailure, executeWithProviderFallback, providerFallbackPolicyFromEnv, ProviderExecutionError, providerFromEnv, type ProviderFallbackAttempt, type StageInputBudgetResult } from "../../model-providers/src/index.js";
@@ -722,7 +722,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             ?.artifact.repairCheckpoint as RepairCheckpoint | undefined)?.files : undefined;
         const candidateProfile=([...(task.priorStageArtifacts??[])].reverse().find(stage=>stage.artifact.repairCheckpoint)?.artifact.repairCheckpoint as RepairCheckpoint|undefined)?.environmentProfile;
         const candidateCommands=candidateProfile?project.execution.environments?.profiles[candidateProfile]?.verification.flatMap(rule=>rule.commands).filter(command=>!command.includes('*'))??[]:[];
-        const scopedCommands=preparation&&(repairCommitSelected||stagePattern.type==='verifier')?await literalScopeVerificationCommands(localProjectRootUri,project,[...(candidateFiles??task.executionPipeline?.sourcePaths??[]),...(await reconstructRunWriteFootprint(task.runId,localProjectRootUri)).keys()],{runId:task.runId,taskId:task.taskId,workflowId:task.workflowId,stageId:task.stageId}):[];
+        const scopedCommands=preparation?await (repairCommitSelected||stagePattern.type==='verifier'?literalScopeVerificationCommands:coveredScopeVerificationCommands)(localProjectRootUri,project,[...(candidateFiles??task.executionPipeline?.sourcePaths??[]),...(await reconstructRunWriteFootprint(task.runId,localProjectRootUri)).keys()],{runId:task.runId,taskId:task.taskId,workflowId:task.workflowId,stageId:task.stageId}):[];
         const declaredPipelineCommands=scopedCommands.length?scopedCommands:preparation?.commands.length?preparation.commands:candidateCommands;
         pipelineVerificationCommands=declaredPipelineCommands;
         const observedCommands=new Set([...(output.requestedCommands??[]),...currentVerificationCommands(actionResults)]);
