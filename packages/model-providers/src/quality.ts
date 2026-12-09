@@ -264,6 +264,9 @@ export function verificationCompletionReason(input: StageExecutionInput, actionR
   for (const item of actionResults) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const result = item as Record<string, unknown>;
+    // A pre-write baseline describes the clean parent, not this stage's source;
+    // required checks still need their own fresh passing receipts.
+    if (result.baselineObservation) continue;
     if (typeof result.commandLine === "string"
       && (/^(?:npm\s+(?:test|run\s+(?:check|test|typecheck|validate-boundary))\b|(?:npm\s+exec\s+--\s+)?node\s+.*--test\b|python3?\s+(?:-B\s+)?-m\s+(?:unittest|pytest|compileall)\b)/u.test(result.commandLine.trim())
         || Boolean(result.verificationRecipe && typeof result.verificationRecipe === "object"))

@@ -15,6 +15,10 @@ test('only runtime-verified legacy no-change evidence waives change-only prose, 
  const verifier={...recovery,workflowId:'build-feature',stageId:'verify',agentId:'auto-test-runner'};
  assert.ok(unfulfilledCompletionReason(verifier,{...output,summary:'No tests were executed; verification remains pending.'},{verifiedNoChangeRecovery:true}));
  assert.match(verificationCompletionReason(verifier,[{commandLine:'npm test',exitCode:1,timedOut:false}])??'',/failed/);
+ const baseline={commandLine:'python3 -B -m unittest discover -s tests -v',exitCode:null,timedOut:true,baselineObservation:{timedOut:true,failedTests:[]}};
+ const focused={commandLine:'python3 -B -m unittest discover -s tests -p test_feature.py -v',exitCode:0,timedOut:false};
+ assert.doesNotMatch(verificationCompletionReason(recovery,[baseline,focused])??'',/Verification command failed/,'A timed-out pre-write baseline is not this stage\'s failed check');
+ assert.match(verificationCompletionReason(recovery,[baseline,{...baseline,baselineObservation:undefined}])??'',/Verification command failed: python3 -B -m unittest discover -s tests -v \(timed out\)/,'The same command run after the writes still blocks');
 });
 
 test("reviewed prior command receipts survive verifier completion and checkpoint acceptance", () => {
