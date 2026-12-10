@@ -35,7 +35,7 @@ import {assertWorkerCommand} from '../../local-tools/src/controller-commands.js'
 import { assertRepairCommitEnabled, createRepairCheckpoint, createCurrentRevisionCheckpoint, repairChangedFiles, repairCommitBaseline, repairVerifierPolicy, verifyRepairCheckpoint, type RepairCheckpoint } from "../../run-environments/src/repair-checkpoint.js";
 import {prepareTaskExecution,literalScopeVerificationCommands,coveredScopeVerificationCommands,coveringRecipeChecks,artifactExecutionPolicy,assertStageWriteAdmission,type PreparedTaskExecution} from './run-preparation.js';
 import {integratePreparedSource} from './source-integration.js';
-import { commandDelta, commandFailureDelta, type StateDelta } from "../../model-providers/src/state-deltas.js";
+import { commandDelta, type StateDelta } from "../../model-providers/src/state-deltas.js";
 import { classifyProviderFailure, executeWithProviderFallback, providerFallbackPolicyFromEnv, ProviderExecutionError, providerFromEnv, type ProviderFallbackAttempt, type StageInputBudgetResult } from "../../model-providers/src/index.js";
 import { retainedVerificationEvidence, scoreStageOutput, unfulfilledCompletionReason, verificationCompletionReason, type RuntimeCompletionEvidence } from "../../model-providers/src/quality.js";
 import {legacyNoChangeSourceBinding,verifyLegacyNoChangeRecovery} from './legacy-no-change-proof.js';
@@ -88,7 +88,7 @@ import { createRenewingStageAuthority } from "./stage-authority.js";
 import { commandFailureEligibleForVerifyRetry, commandFailureIsDiagnosticEvidence, commandFailurePrecedesGovernedWrites, commandOutputEvidence, fileMutationRetryBudgetFromEnv, formatCommandFailureEvidence, npmPreflightDiagnostic, snapshotGitStatus, truncateCommandOutputForError, verifyRetryBudgetFromEnv } from "./command-failure.js";
 export * from "./command-failure.js";
 import { createStageTelemetry, flushStageTelemetry } from "./stage-telemetry.js";
-import { environmentalVerifyBlock } from "./verify-environmental.js";
+import { environmentalVerifyBlock, recordVerifyRetry } from "./verify-environmental.js";
 import type { WorkerResult, WorkerRunOptions } from "./worker-types.js";
 export type { WorkerResult, WorkerRunOptions } from "./worker-types.js";
 import { shouldContinuePlanningDeliverableGap, shouldRetryWeakFallbackBlock } from "./stage-outcome.js";
@@ -1312,39 +1312,8 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             if (verifyRetriesRemaining > 0 && commandFailureEligibleForVerifyRetry(stagePattern, commandLine)) {
               verifyRetriesRemaining -= 1;
               verifyRetryRound += 1;
-              await recordRunAction({
-                runId: task.runId,
-                taskId: task.taskId,
-                agentId: task.agentId,
-                actionType: "local_command_verify_retry",
-                target: commandLine,
-                summary: `Verify retry ${verifyRetryRound} of ${verifyRetryBudget}: feeding command failure back to ${task.agentId} (${verifyRetriesRemaining} ${verifyRetriesRemaining === 1 ? "retry" : "retries"} left).`,
-                artifactKind: "command_retry",
-                artifactContent: {
-                  commandLine,
-                  exitCode: commandResult.exitCode,
-                  timedOut: commandResult.timedOut,
-                  truncatedOutput,
-                  retryRound: verifyRetryRound,
-                  retriesRemaining: verifyRetriesRemaining,
-                  previousArtifactUri: artifactUri
-                }
-              });
-              stageStateDeltas.push(commandFailureDelta({
-                commandLine,
-                exitCode: commandResult.exitCode,
-                timedOut: commandResult.timedOut,
-                truncatedOutput,
-                retryRound: verifyRetryRound,
-                retriesRemaining: verifyRetriesRemaining,
-                provenance: {
-                  stageId: task.stageId,
-                  agentId: task.agentId,
-                  actionType: "local_command",
-                  taskId: task.taskId,
-                  artifactUri
-                }
-              }));
+              stageStateDeltas.push(await recordVerifyRetry({ task, commandLine, commandResult, truncatedOutput, artifactUri,
+                round: verifyRetryRound, remaining: verifyRetriesRemaining, budget: verifyRetryBudget }));
               await assertLeaseOwned();
               await assertStageGuard(false);
               const verifyRetryStartedAt = Date.now();

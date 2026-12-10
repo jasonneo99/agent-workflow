@@ -560,9 +560,11 @@ test("verify-stage command failures re-enter the action loop with a retry budget
   assert.match(source, /continue verifyActionRounds;/u);
   assert.match(source, /\} while \(verifyRetryRequested\);/u);
   assert.match(source, /commandFailureEligibleForVerifyRetry\(stagePattern, commandLine\)/u);
-  assert.match(source, /local_command_verify_retry/u);
+  const helper = readFileSync(new URL("./verify-environmental.ts", import.meta.url), "utf8");
+  assert.match(helper, /local_command_verify_retry/u);
   assert.match(source, /agentflow-verify-retry-round/u);
-  assert.match(source, /commandFailureDelta\(/u);
+  assert.match(helper, /commandFailureDelta\(/u);
+  assert.match(source, /stageStateDeltas\.push\(await recordVerifyRetry\(/u);
 });
 
 test("recoverable patch conflicts refresh the file and retry inside the same stage", () => {
