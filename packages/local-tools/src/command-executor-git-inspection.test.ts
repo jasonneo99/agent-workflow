@@ -8,6 +8,13 @@ import {spawnSync} from 'node:child_process';
 import {projectConfigSchema} from '../../agent-registry/src/schemas.js';
 import {executeAllowedCommand} from './command-executor.js';
 
+// Governed commands no longer inherit GIT_TRACE or GIT_CONFIG_GLOBAL (see
+// project-command-environment.ts), but they keep HOME, so a trace2 target in
+// the fixture's global config observes the exact Git argv.
+async function traceGit(trace:string):Promise<void>{
+ assert.ok(process.env.HOME);
+ await fs.writeFile(path.join(process.env.HOME,'.gitconfig'),`[trace2]\n\tnormalTarget = ${trace}\n`);
+}
 async function withGitFixture(check:(fixture:{cwd:string;commit:string;trace:string;marker:string;output:string})=>Promise<void>) {
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-git-inspection-')));
  const cwd=path.join(root,'repo'),home=path.join(root,'home'),trace=path.join(root,'trace.log'),marker=path.join(root,'helper-calls'),output=path.join(cwd,'output.txt');
@@ -32,7 +39,7 @@ async function withGitFixture(check:(fixture:{cwd:string;commit:string;trace:str
   await fs.writeFile(helper,`import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(marker)},'called\\n');process.stdout.write('synthetic helper output');\n`);
   const helperCommand=[process.execPath,helper].map(word=>'"'+word.replace(/["\\$`]/gu,'\\$&')+'"').join(' ');
   git('config','diff.external',helperCommand);git('config','diff.synthetic.textconv',helperCommand);git('config','alias.inspect','!'+helperCommand);
-  process.env.GIT_TRACE=trace;
+  await traceGit(trace);
   await check({cwd,commit,trace,marker,output});
  } finally {
   for(const key of keys)if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];
@@ -67,7 +74,7 @@ test('managed diff-tree observes committed filenames without changing source, in
   assert.deepEqual(await snapshot(cwd),before);
   await assert.rejects(fs.stat(marker),{code:'ENOENT'});
   const actualTrace=await fs.readFile(trace,'utf8');
-  assert.match(actualTrace,/built-in: git diff-tree --no-ext-diff --no-textconv --no-commit-id --name-status -r /u);
+  assert.match(actualTrace,/ start git diff-tree --no-ext-diff --no-textconv --no-commit-id --name-status -r /u);
  });
 });
 

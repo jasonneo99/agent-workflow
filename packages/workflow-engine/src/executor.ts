@@ -85,9 +85,10 @@ import {
   type ClaimedWorkflowTask
 } from "../../storage/src/postgres.js";
 import { createRenewingStageAuthority } from "./stage-authority.js";
-import { attributeVerifyCommandFailure, commandFailureEligibleForVerifyRetry, commandFailureIsDiagnosticEvidence, commandFailurePrecedesGovernedWrites, commandOutputEvidence, fileMutationRetryBudgetFromEnv, formatCommandFailureEvidence, npmPreflightDiagnostic, snapshotGitStatus, truncateCommandOutputForError, verifyRetryBudgetFromEnv } from "./command-failure.js";
+import { commandFailureEligibleForVerifyRetry, commandFailureIsDiagnosticEvidence, commandFailurePrecedesGovernedWrites, commandOutputEvidence, fileMutationRetryBudgetFromEnv, formatCommandFailureEvidence, npmPreflightDiagnostic, snapshotGitStatus, truncateCommandOutputForError, verifyRetryBudgetFromEnv } from "./command-failure.js";
 export * from "./command-failure.js";
 import { createStageTelemetry, flushStageTelemetry } from "./stage-telemetry.js";
+import { environmentalVerifyBlock } from "./verify-environmental.js";
 import type { WorkerResult, WorkerRunOptions } from "./worker-types.js";
 export type { WorkerResult, WorkerRunOptions } from "./worker-types.js";
 import { shouldContinuePlanningDeliverableGap, shouldRetryWeakFallbackBlock } from "./stage-outcome.js";
@@ -1297,50 +1298,12 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
             const truncatedOutput = truncateCommandOutputForError(
               [commandResult.stdout, commandResult.stderr].filter(Boolean).join("\n")
             );
-            // Footprint-scoped attribution: when the failure is confined to
-            // pre-existing dirty state the agent never touched, it is
-            // environmental -- block the stage without burning the agent retry
-            // budget. The developer's working tree is never modified.
-            const verifyAttribution = await attributeVerifyCommandFailure({
-              outputLines: truncatedOutput.split("\n"),
-              cwd: localProjectRootUri,
-              footprintBefore: verifyFootprintBefore,
-              ownedFiles: await reconstructRunWriteFootprint(task.runId, localProjectRootUri)
+            verifyEnvironmentalBlock = await environmentalVerifyBlock({
+              task, commandLine, commandResult, truncatedOutput, failureEvidence, artifactUri,
+              cwd: localProjectRootUri, footprintBefore: verifyFootprintBefore,
+              event: (name, attributes) => stageTelemetry?.event(name, attributes)
             });
-            if (verifyAttribution.kind === "environmental") {
-              const envFiles = verifyAttribution.files.join(", ");
-              const envSummary =
-                `ENVIRONMENTAL_VERIFY_FAILURE: verify command \`${commandLine}\` failed on ` +
-                `files with pre-existing uncommitted changes outside this run's footprint (${envFiles}); ` +
-                `not counted against the agent retry budget.`;
-              await recordRunAction({
-                runId: task.runId,
-                taskId: task.taskId,
-                agentId: task.agentId,
-                actionType: "local_command_verify_environmental",
-                target: commandLine,
-                summary: envSummary,
-                artifactKind: "command_output",
-                artifactContent: {
-                  commandLine,
-                  exitCode: commandResult.exitCode,
-                  timedOut: commandResult.timedOut,
-                  environmentalFiles: verifyAttribution.files,
-                  failureEvidence,
-                  previousArtifactUri: artifactUri
-                }
-              });
-              verifyEnvironmentalBlock = {
-                summary: envSummary,
-                reason: `Verify failed on pre-existing uncommitted changes outside this run's footprint: ${envFiles}.`,
-                files: verifyAttribution.files
-              };
-              stageTelemetry.event("agentflow.verify.environmental_block", {
-                "agentflow.verify.environmental.reason": `Verify failed on pre-existing uncommitted changes outside this run's footprint: ${envFiles}.`,
-                "agentflow.verify.environmental.files": verifyAttribution.files.join(",")
-              });
-              break verifyActionRounds;
-            }
+            if (verifyEnvironmentalBlock) break verifyActionRounds;
             // Feed actionable failures back to verification and executor
             // stages with a bounded retry budget instead of failing the run
             // outright. This lets delivery stages select an approved fallback

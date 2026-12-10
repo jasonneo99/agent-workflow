@@ -12,6 +12,13 @@ const project=projectConfigSchema.parse({project:{name:'Synthetic source hash ob
 const environmentContext={runId:'synthetic-source-hash',requireEnvironment:true,managedSource:true};
 const rawHash=(body:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(body)}\0`).update(body).digest('hex');
 
+// Governed commands no longer inherit GIT_TRACE or GIT_CONFIG_GLOBAL (see
+// project-command-environment.ts), but they keep HOME, so a trace2 target in
+// the fixture's global config observes the exact Git argv.
+async function traceGit(trace:string):Promise<void>{
+ assert.ok(process.env.HOME);
+ await fs.writeFile(path.join(process.env.HOME,'.gitconfig'),`[trace2]\n\tnormalTarget = ${trace}\n`);
+}
 async function fixture(check:(input:{cwd:string;root:string;marker:string;trace:string;git:(...argv:string[])=>string})=>Promise<void>) {
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-git-hash-'))),cwd=path.join(root,'repo'),home=path.join(root,'home');
  const marker=path.join(root,'filter-called'),trace=path.join(root,'trace.log');
@@ -54,21 +61,21 @@ test('managed hash-object returns raw Git blob hashes without running a configur
   // The ordinary bare Git command does invoke this real clean filter.
   assert.equal(git('hash-object','src/source.dat'),rawHash('filtered source body\n'));
   assert.equal(await fs.readFile(marker,'utf8'),'called');await fs.unlink(marker);
-  const before=await snapshot(cwd);process.env.GIT_TRACE=trace;
+  const before=await snapshot(cwd);await traceGit(trace);
   const commandLine='git hash-object src/source.dat "src/other file.txt"';
   const result=await executeAllowedCommand({cwd,project,commandLine,environmentContext});
   assert.equal(result.exitCode,0,result.stderr);assert.equal(result.timedOut,false);
   assert.equal(result.stdout,`${rawHash('raw source body\n')}\n${rawHash('second source body\n')}\n`);
   assert.equal(result.commandLine,commandLine);assert.equal(result.environment,undefined);
   assert.deepEqual(await snapshot(cwd),before);await assert.rejects(fs.stat(marker),{code:'ENOENT'});
-  assert.match(await fs.readFile(trace,'utf8'),/built-in: git hash-object --no-filters -- /u);
+  assert.match(await fs.readFile(trace,'utf8'),/ start git hash-object --no-filters -- /u);
  });
 });
 
 test('managed hash-object rejects options, escape paths and missing or non-regular inputs before Git starts',async()=>{
  await fixture(async({cwd,root,marker,trace})=>{
   await fs.writeFile(path.join(root,'outside.txt'),'outside');
-  const before=await snapshot(cwd);process.env.GIT_TRACE=trace;
+  const before=await snapshot(cwd);await traceGit(trace);
   const commands=[
    'git hash-object','git hash-object -w src/source.dat','git hash-object --stdin','git hash-object --stdin-paths',
    'git hash-object --path=src/source.dat src/source.dat','git hash-object --filters src/source.dat',
@@ -90,7 +97,7 @@ test('managed hash-object rejects both file and ancestor symlinks without follow
   await fs.writeFile(path.join(root,'outside.txt'),'outside');
   await fs.symlink(path.join(root,'outside.txt'),path.join(cwd,'linked.dat'));
   await fs.symlink(path.join(cwd,'src'),path.join(cwd,'linked-dir'),'dir');
-  const before=await snapshot(cwd);process.env.GIT_TRACE=trace;
+  const before=await snapshot(cwd);await traceGit(trace);
   for(const file of ['linked.dat','linked-dir/source.dat'])await assert.rejects(executeAllowedCommand({cwd,project,commandLine:`git hash-object ${file}`,environmentContext}),/hash-object/u);
   assert.deepEqual(await snapshot(cwd),before);
   for(const file of [marker,trace])await assert.rejects(fs.stat(file),{code:'ENOENT'});
@@ -101,7 +108,7 @@ test('pre-claim Git admission is read-only and enforces owning file read policy 
  await fixture(async({cwd,marker,trace})=>{
   await fs.writeFile(path.join(cwd,'.env'),'synthetic-private-value');
   await fs.writeFile(path.join(cwd,'src','blocked.dat'),'synthetic-blocked-value');
-  const before=await snapshot(cwd);process.env.GIT_TRACE=trace;
+  const before=await snapshot(cwd);await traceGit(trace);
   const input={cwd,project,managedSource:true};
   const commandLine='git hash-object src/source.dat';
   assert.deepEqual(await admitManagedGitCommand({...input,commandLine}),{managedGitRead:true,executionArgv:['git','hash-object','--no-filters','--','src/source.dat']});
@@ -122,7 +129,7 @@ test('managed hash-object rejects whitespace-disguised paths before policy norma
   await fs.mkdir(path.join(cwd,' src'));
   for(const file of ['src/public.txt',' src/public.txt','src/public.txt '])await fs.writeFile(path.join(cwd,file),`distinct ${file}`);
   const exactProject={...project,actions:{...project.actions,allowed_read_paths:['src/public.txt'],blocked_read_paths:[]}};
-  const before=await snapshot(cwd);process.env.GIT_TRACE=trace;
+  const before=await snapshot(cwd);await traceGit(trace);
   for(const relative of [' src/public.txt','src/public.txt ']) {
    const commandLine=`git hash-object "${relative}"`;
    await assert.rejects(admitManagedGitCommand({cwd,project:exactProject,managedSource:true,commandLine}),/hash-object/u);
@@ -135,7 +142,7 @@ test('managed hash-object rejects whitespace-disguised paths before policy norma
 
 test('managed hash-object never grants project command authority',async()=>{
  await fixture(async({cwd,trace})=>{
-  process.env.GIT_TRACE=trace;
+  await traceGit(trace);
   const commandLine='git hash-object src/source.dat';
   await assert.rejects(executeAllowedCommand({cwd,project:{...project,actions:{...project.actions,allowed_commands:[]}},commandLine,environmentContext}),/not allowed by project policy/u);
   await assert.rejects(executeAllowedCommand({cwd,project:{...project,actions:{...project.actions,blocked_commands:[commandLine]}},commandLine,environmentContext}),/blocked pattern/u);

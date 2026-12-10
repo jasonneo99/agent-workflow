@@ -12,7 +12,9 @@ test("one correction preserves authoritative context and rejects malformed extra
   const stage = input(); const snapshot = structuredClone(stage.acceptanceContract);
   const output = await adapter.executeStage(stage); assert.equal(calls.length, 2); assert.deepEqual(output.artifact.acceptanceContract, fixture()); assert.deepEqual(stage.acceptanceContract, snapshot);
   assert.deepEqual(calls[1].schema, calls[0].schema); assert.ok(calls[1].prompt.startsWith(calls[0].prompt)); assert.match(calls[1].prompt, /one attempt.*arrays of typed references/s);
-  calls.length = 0; const rejecting = new CodexCliProvider({ async authStatus() { return "Logged in using ChatGPT"; }, async execute(call) { calls.push(call); return { model: "synthetic-model", output: `Response: ${JSON.stringify({ outcome: "completed", acceptanceContract: malformed })}` }; } }); await assert.rejects(() => rejecting.executeStage(input()), /acceptance schema/i); assert.equal(calls.length, 2);
+  calls.length = 0; const rejecting = new CodexCliProvider({ async authStatus() { return "Logged in using ChatGPT"; }, async execute(call) { calls.push(call); return { model: "synthetic-model", output: `Response: ${JSON.stringify({ outcome: "completed", acceptanceContract: malformed })}` }; } }); // Prose-wrapped extraction is malformed output: it holds for review
+ // (unverified_output) at once, without spending the schema correction.
+ await assert.rejects(() => rejecting.executeStage(input()), { name: "ProviderExecutionError", message: /could not be verified; operator review is required/ }); assert.equal(calls.length, 1);
 });
 
 test("stale subject and observation references remain blocked on repeated evaluation", async () => {
@@ -80,5 +82,5 @@ test("missing tampered and foreign packaging receipts still block", async () => 
 test("provider decoder rejects singleton receipt objects before completion", async () => {
   const malformed = fixture() as any;
   for (const gate of gates) malformed.deliverables[0].receipts[gate] = { ...reference };
-  await assert.rejects(() => provider(malformed).executeStage(input()), /receipt|array|acceptance|schema/i);
+  await assert.rejects(() => provider(malformed).executeStage(input()), { name: "ProviderExecutionError", message: /could not be verified; operator review is required/ });
 });

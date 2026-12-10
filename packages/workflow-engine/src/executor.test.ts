@@ -810,10 +810,11 @@ test("git status snapshot captures new files in a git repo", async () => {
 
 test("environmental verify failures block before the retry budget is touched", () => {
   const source = readFileSync(new URL("./executor.ts", import.meta.url), "utf8");
-  assert.match(source, /attributeVerifyCommandFailure\(\{/u);
-  assert.match(source, /local_command_verify_environmental/u);
-  assert.match(source, /break verifyActionRounds;/u);
-  const attributionIndex = source.indexOf('verifyAttribution.kind === "environmental"');
+  const helper = readFileSync(new URL("./verify-environmental.ts", import.meta.url), "utf8");
+  assert.match(helper, /attributeVerifyCommandFailure\(\{/u);
+  assert.match(helper, /local_command_verify_environmental/u);
+  assert.match(source, /if \(verifyEnvironmentalBlock\) break verifyActionRounds;/u);
+  const attributionIndex = source.indexOf("verifyEnvironmentalBlock = await environmentalVerifyBlock(");
   const decrementIndex = source.indexOf("verifyRetriesRemaining -= 1");
   assert.ok(attributionIndex >= 0 && decrementIndex > attributionIndex);
 });
