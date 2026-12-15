@@ -39,6 +39,17 @@ if(!scenario){
    assert.equal(JSON.stringify(project),before);
   }finally{await fs.rm(root,{recursive:true,force:true});}
  });
+ test('a stage that needs a test receipt keeps a declared check when its inferred checks cannot produce one',async()=>{
+  const {withReceiptCheck}=await import('./run-preparation.js');
+  const full='python3 -m unittest discover -s tests',focused='python3 -m unittest discover -s tests -p test_feature.py -v';
+  const build=(commands:string[])=>projectConfigSchema.parse({project:{name:'Synthetic receipt check'},execution:{environments:{default_profile:'portable',profiles:{portable:{kind:'native',platform:`${process.platform}/${process.arch==='x64'?'amd64':process.arch}`,source_paths:['tests'],readiness:[{argv:['node','--version']}],verification:[{commands,format:'unittest'}]}}}},actions:{allowed_commands:['python3 *']}});
+  const context={runId:'receipt-check'};
+  assert.deepEqual(withReceiptCheck(build([full]),[focused],[full],context),[focused,full],'An undeclared focused check leaves no receipt, so the declared check runs too');
+  assert.deepEqual(withReceiptCheck(build([full,focused]),[focused],[full],context),[focused],'A declared focused check is already enough');
+  assert.deepEqual(withReceiptCheck(build([full]),[full],[full],context),[full]);
+  assert.deepEqual(withReceiptCheck(build([full]),[],[full],context),[],'No inferred checks keeps the existing fallback to the profile checks');
+  assert.deepEqual(withReceiptCheck(build([full]),[focused],[],context),[focused],'Nothing is invented when the profile declares no usable check');
+ });
  test('owner project-script recipes use the selected behavioral contract and preserve uncovered node inference',async()=>{
   const {literalScopeVerificationCommands}=await import('./run-preparation.js');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'script-runner-precedence-'));

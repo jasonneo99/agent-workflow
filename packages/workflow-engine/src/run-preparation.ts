@@ -124,6 +124,15 @@ export async function literalScopeVerificationCommands(root:string,project:Proje
  }
  return [...new Set(commands)].filter(command=>{try{assertWorkerCommand(command);assertCommandAllowed(command,project);return true;}catch{return false;}});
 }
+/** A checkpoint needs a receipt, and only a check the profile declares leaves
+ * one. When every inferred check is undeclared, run the declared checks too. */
+export function withReceiptCheck(project:ProjectConfig,inferred:readonly string[],declared:readonly string[],context:EnvironmentContext):string[]{
+ const leavesReceipt=(command:string)=>{
+  const profile=selectEnvironment(project,context,command),spec=profile?project.execution.environments?.profiles[profile]:undefined;
+  return !!spec?.verification.some(rule=>rule.commands.some(pattern=>verificationCommandMatches(command,pattern)));
+ };
+ return !inferred.length||inferred.some(leavesReceipt)?[...inferred]:[...new Set([...inferred,...declared])];
+}
 /** Usable owner recipes an authoring stage may satisfy instead of the full
  * profile checks, matching coveredScopeVerificationCommands. */
 export function coveringRecipeChecks(project:ProjectConfig,context:EnvironmentContext):{paths:string[];commands:string[]}[]{
