@@ -108,3 +108,37 @@ test('a project without environment profiles gets an actionable source-execution
   const project = projectConfigSchema.parse({ project: { name: 'No environments' } });
   await assert.rejects(pipelineEnvironmentPlans(os.tmpdir(), project, 'run-1', 'build-feature', 'implement'), /docs\/run-environments\.md.*environments --project/su);
 });
+test('run receipts travel with the tested candidate into the canonical commit',async()=>{
+ const f=await fixture();try{
+  const note='.agent-workflow/receipts/example.md',kept='.agent-workflow/receipts/kept.md';
+  f.project.actions.allowed_write_paths.push('.agent-workflow/receipts/**');
+  await fs.mkdir(path.join(f.canonicalRoot,'.agent-workflow/receipts'),{recursive:true});await fs.writeFile(path.join(f.canonicalRoot,kept),'before\n');
+  await f.git(f.canonicalRoot,'add',kept);await f.git(f.canonicalRoot,'commit','-m','Existing receipt','--',kept);
+  const workspace=await f.prepare(),write=async(relative:string,body:string,mode=0o644)=>{await fs.mkdir(path.dirname(path.join(workspace.root,relative)),{recursive:true});await fs.writeFile(path.join(workspace.root,relative),body,{mode});};
+  await write('src/value.js','// reviewed change\nexport const value = 2;\n');await write(note,'# Synthetic receipt\n');await write(kept,'before\nafter\n');
+  const validationReceipt=await f.validate(workspace.root,'repair');
+  const commit=(files:string[],project=f.project)=>createRepairCheckpoint({cwd:workspace.root,project,runId:workspace.runId,expectedParent:workspace.baselineCommit,files,validationReceipt,execute:true,assertAuthority:async()=>{}});
+  const files=['src/value.js',note,kept];
+  const narrow=projectConfigSchema.parse({...f.project,actions:{...f.project.actions,allowed_write_paths:['src/**']}});
+  await assert.rejects(commit(files,narrow),/not allowed/,'write policy still decides');
+  await assert.rejects(commit(['src/value.js',kept]),/run-owned commit scope/,'every dirty receipt must be owned by the run');
+  for(const [relative,mode] of [['.agent-workflow/receipts/tool.js',0o644],['.agent-workflow/notes.md',0o644],['.agent-workflow/receipts/run.md',0o755]] as const){
+   await write(relative,'synthetic\n',mode);f.project.actions.allowed_write_paths.push(relative);
+   await assert.rejects(commit([...files,relative]),/no current validation binding|not a plain, bounded/,relative);
+   await fs.rm(path.join(workspace.root,relative));
+  }
+  await fs.symlink(path.join(workspace.root,'src/value.js'),path.join(workspace.root,'.agent-workflow/receipts/link.md'));
+  await assert.rejects(commit([...files,'.agent-workflow/receipts/link.md']),/not a plain, bounded/);
+  await fs.rm(path.join(workspace.root,'.agent-workflow/receipts/link.md'));
+  const candidate=await commit(files),independent=await f.validate(workspace.root,'verify');
+  await fs.writeFile(path.join(f.canonicalRoot,kept),'changed by someone else\n');
+  await assert.rejects(planSourceIntegration(workspace,candidate,independent),/changed after preparation/,'a concurrent receipt edit is never overwritten');
+  await fs.writeFile(path.join(f.canonicalRoot,kept),'before\n');
+  const plan=await planSourceIntegration(workspace,candidate,independent);
+  assert.deepEqual(plan.files.map(file=>file.path).sort(),[...files].sort());
+  assert.equal((await publishSourceIntegration(plan,f.project,async()=>{})).changed,true);
+  assert.equal(await f.git(f.canonicalRoot,'show','HEAD:'+note),'# Synthetic receipt');
+  assert.equal(await f.git(f.canonicalRoot,'show','HEAD:'+kept),'before\nafter');
+  assert.equal(await f.git(f.canonicalRoot,'diff','--cached','--name-only'),'unrelated.txt');
+ }finally{await f.cleanup();}
+});

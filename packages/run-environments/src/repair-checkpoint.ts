@@ -5,6 +5,7 @@ import type { ProjectConfig } from "../../agent-registry/src/schemas.js";
 import { assertFilePathAllowed } from "../../local-tools/src/file-writer.js";
 import { environmentDataHash, runProcess, type EnvironmentEvidence, type EnvironmentPlan, type ProcessRunner, type ProcessResult } from "./index.js";
 import type { TestEvidence } from "./evidence.js";
+import { assertCommittableRunReceipt, isCommittableRunReceiptPath } from "./run-receipts.js";
 
 export const REPAIR_COMMIT_COMMAND = "npm run agentflow -- repair-checkpoint *";
 export function repairVerifierPolicy(project: ProjectConfig, verifier: boolean): ProjectConfig {
@@ -116,6 +117,8 @@ export async function createRepairCheckpoint(input: {
   }).sort();
   if (!changed.length || changed.some(file => !files.includes(file)) || files.some(file => !changed.includes(file))) throw Error("Dirty files are not exactly the run-owned commit scope; use an isolated worktree.");
   for (const file of files) {
+    // Receipts never enter a test snapshot. They still need write policy and exact run ownership, checked above.
+    if (isCommittableRunReceiptPath(file)) { await assertCommittableRunReceipt(root, file); continue; }
     const included = validation.plan.sourceFiles.some(source => source.path === file);
     const declared = [...validation.plan.spec.source_paths, ...validation.plan.spec.dependency_paths].some(source => source === file || file.startsWith(`${source}/`));
     if (!included && (!declared || await fs.lstat(path.join(root, file)).then(() => true, () => false))) throw Error(`Run-owned file has no current validation binding: ${file}`);

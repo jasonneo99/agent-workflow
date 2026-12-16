@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectConfigSchema} from '../../agent-registry/src/schemas.js';
 import type {EnvironmentPlan} from '../../run-environments/src/index.js';
-import {assertSourceWriteAdmission,isRunReceiptPath} from './run-preparation.js';
+import {assertSourceWriteAdmission} from './run-preparation.js';
+import {isRunReceiptPath} from '../../run-environments/src/run-receipts.js';
 
 const project=(allowed:string[],blocked:string[]=[])=>projectConfigSchema.parse({project:{name:'Synthetic receipt admission'},actions:{allowed_write_paths:allowed,blocked_write_paths:blocked}});
 const plans=[{spec:{source_paths:['src'],dependency_paths:['package.json'],source_exclude_paths:['src/generated']}}] as unknown as Pick<EnvironmentPlan,'spec'>[];

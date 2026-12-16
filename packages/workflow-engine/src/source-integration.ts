@@ -8,6 +8,7 @@ import {evaluateActionApprovalRule,evaluateActionRiskAutoApproval} from '../../p
 import {runProcess,type EnvironmentPlan} from '../../run-environments/src/index.js';
 import {verifyRepairCheckpoint,assertRepairCommitEnabled,type RepairCheckpoint} from '../../run-environments/src/repair-checkpoint.js';
 import type {RunWorkspace} from '../../run-environments/src/workspace.js';
+import {assertCommittableRunReceipt,isCommittableRunReceiptPath} from '../../run-environments/src/run-receipts.js';
 import {blockOrDeferWorkflowTask,completeWorkflowTask,recordRunAction,requestActionApproval,withProjectExecutionLock,type ClaimedWorkflowTask} from '../../storage/src/postgres.js';
 import type {PreparedTaskExecution} from './run-preparation.js';
 
@@ -20,6 +21,12 @@ const git=async(cwd:string,args:string[],env?:Record<string,string>,allowFailure
 export interface SourceIntegrationFile {path:string;beforeHash:string|null;afterHash:string;mode:string;blob:string;request:RequestedFileMutation;needsWrite:boolean}
 export interface SourceIntegrationPlan {workspace:RunWorkspace;candidate:RepairCheckpoint;files:SourceIntegrationFile[];sourceFiles:EnvironmentPlan['sourceFiles'];canonicalHead:string}
 
+/** Prepared source hashes omit receipts, so read an existing one from the run's own baseline commit. */
+async function baselineHash(workspace:RunWorkspace,relative:string):Promise<string|null>{
+ const listed=(await git(workspace.root,['ls-tree','-z','--name-only',workspace.baselineCommit,'--',relative])).stdout;
+ return listed?sha((await git(workspace.root,['show',`${workspace.baselineCommit}:${relative}`])).stdout):null;
+}
+
 /** Fresh verifier evidence must cover the cumulative run-owned delta, not just
  * the final documentation stage. No canonical byte is changed by this preview. */
 export async function planSourceIntegration(workspace:RunWorkspace,candidate:RepairCheckpoint,validationReceipt:string):Promise<SourceIntegrationPlan>{
@@ -30,13 +37,16 @@ export async function planSourceIntegration(workspace:RunWorkspace,candidate:Rep
  const changed=(await git(workspace.root,['diff','--name-only','-z',workspace.baselineCommit,candidate.commit!])).stdout.split('\0').filter(Boolean);
  const files:SourceIntegrationFile[]=[];
  for(const relative of changed){
-  if(!sourceFiles.some(file=>file.path===relative))throw Error('Final verification does not cover this cumulative source change: '+relative);
+  // Receipts are outside every test snapshot; the verified commit itself binds their bytes.
+  const receipt=isCommittableRunReceiptPath(relative);
+  if(receipt)await assertCommittableRunReceipt(workspace.root,relative);
+  else if(!sourceFiles.some(file=>file.path===relative))throw Error('Final verification does not cover this cumulative source change: '+relative);
   const entry=(await git(workspace.root,['ls-tree','-z',candidate.commit!,'--',relative])).stdout.split('\0')[0];
   if(!entry)throw Error('Canonical source deletion needs its own supported explicit action: '+relative);
   const [mode,,blob]=entry.slice(0,entry.indexOf('\t')).split(' ');
   if(!['100644','100755'].includes(mode!)||!blob||entry.slice(entry.indexOf('\t')+1)!==relative)throw Error('Source integration accepts only exact regular files');
   const bytes=await fs.readFile(path.join(workspace.root,relative)),afterHash=sha(bytes);
-  const beforeHash=workspace.sourceFiles.find(file=>file.path===relative)?.sha256??null;
+  const beforeHash=receipt?await baselineHash(workspace,relative):workspace.sourceFiles.find(file=>file.path===relative)?.sha256??null;
   let current:Buffer|null=null;try{const file=path.join(workspace.canonicalRoot,relative);if(!(await fs.lstat(file)).isFile()||await fs.realpath(file)!==file)throw Error('Canonical target is not regular');current=await fs.readFile(file);}catch(error:any){if(error.code!=='ENOENT')throw error;}
   const currentHash=current?sha(current):null;
   if(currentHash!==beforeHash&&currentHash!==afterHash)throw Error('Canonical target changed after preparation: '+relative);

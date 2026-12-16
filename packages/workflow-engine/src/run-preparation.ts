@@ -11,6 +11,7 @@ import {acquireWorkIntent,renewWorkIntent,releaseWorkIntent,withClient,type Clai
 import {validProjectArtifactPath,type RunPipelineContract} from '../../run-environments/src/pipeline.js';
 import {prepareRunEnvironment,selectEnvironment,type EnvironmentPlan,type EnvironmentEvidence,type EnvironmentContext} from '../../run-environments/src/index.js';
 import {verificationCommandMatches} from '../../run-environments/src/evidence.js';
+import {isRunReceiptPath} from '../../run-environments/src/run-receipts.js';
 
 const hash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 /** Explicit authoring requirements are checked against effective policy, never inferred from prose. */
@@ -21,14 +22,6 @@ export function assertStageWriteAdmission(task:Pick<ClaimedWorkflowTask,'stagePa
  const grants=task.executionWritePaths;
  const paths=Array.isArray(grants)?grants:project.actions.allowed_write_paths;
  if(!paths.some(relative=>{try{assertFilePathAllowed(relative,project);return true;}catch{return false;}}))throw Error('This stage requires source authoring but has no effective authorized write path.');
-}
-/** Completion receipts are run bookkeeping, not buildable source: no environment
- * profile builds or tests them, so they need no environment binding. Project
- * write policy (allowed and blocked paths) still applies to them. */
-export const RUN_RECEIPT_DIRECTORY='.agent-workflow/receipts';
-export function isRunReceiptPath(relative:string):boolean{
- const parts=relative.split('/');
- return relative.startsWith(RUN_RECEIPT_DIRECTORY+'/')&&parts.length>=3&&parts.every(part=>part!==''&&part!=='.'&&part!=='..')&&!/[\\\x00-\x1f]/u.test(relative);
 }
 /** Write policy first, then an environment binding for everything except run receipts. */
 export function assertSourceWriteAdmission(relative:string,project:ProjectConfig,plans:readonly Pick<EnvironmentPlan,'spec'>[]):void{
