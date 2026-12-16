@@ -30,13 +30,28 @@ export function pendingActionApprovalIds(results: unknown[]): string[] {
   }))];
 }
 
-type Approval = { id: string; status: string; action_type: string; target: string; executed_at: unknown };
+type Approval = { id: string; status: string; action_type: string; target: string; executed_at: unknown; superseded_by: string | null };
+/** `superseded_by` is set only for a dismissed duplicate that was approved or
+ * still waiting, when an approval for the identical request executed in this same
+ * task: one approval covers its identical copies. Only the link to the rejection
+ * that raised each request may differ. Failed, refused and expired duplicates
+ * never qualify.
+ */
 async function approvalsForTask(client: pg.Client, runId: string, taskId: string, ids: string[]): Promise<Approval[]> {
-  const rows = (await client.query<Approval>(`select id::text,status,action_type,target,executed_at
-    from action_approvals where run_id=$1::uuid and task_id=$2::uuid and id=any($3::uuid[])`, [runId, taskId, ids])).rows;
+  const rows = (await client.query<Approval>(`select aa.id::text,aa.status,aa.action_type,aa.target,aa.executed_at,
+      (select ran.id::text from action_receipts receipt
+         join action_approvals ran on ran.id::text=receipt.metadata->>'supersededBy'
+        where aa.status='dismissed' and receipt.run_id=aa.run_id and receipt.action_type='action_approval_dismissed'
+          and receipt.metadata->>'approvalId'=aa.id::text and receipt.metadata->>'previousStatus' in ('approved','pending')
+          and ran.id<>aa.id and ran.run_id=aa.run_id and ran.task_id=aa.task_id and ran.status='executed' and ran.executed_at is not null
+          and ran.action_type=aa.action_type and ran.target=aa.target
+          and ran.payload-'rejectionArtifactUri'=aa.payload-'rejectionArtifactUri'
+        limit 1) as superseded_by
+    from action_approvals aa where aa.run_id=$1::uuid and aa.task_id=$2::uuid and aa.id=any($3::uuid[])`, [runId, taskId, ids])).rows;
   if (rows.length !== ids.length) throw new Error("Approval wait requires exact same-run, same-task approval objects.");
   return rows;
 }
+const satisfied = (approval: Approval): boolean => Boolean(approval.superseded_by) || approval.status === "executed" && Boolean(approval.executed_at);
 
 function resolvedContinuation(continuation: Record<string, unknown>, approvals: Approval[]): Record<string, unknown> {
   const byId = new Map(approvals.map(approval => [approval.id, approval]));
@@ -46,7 +61,8 @@ function resolvedContinuation(continuation: Record<string, unknown>, approvals: 
       const action = value as { type?: string; approvalId?: string } | null;
       const approval = action?.approvalId ? byId.get(action.approvalId) : undefined;
       return approval && action?.type?.endsWith("_approval_pending")
-        ? { ...action, type: "action_approval_resolved", originalType: action.type, status: approval.status,
+        ? { ...action, type: "action_approval_resolved", originalType: action.type, status: approval.superseded_by ? "executed" : approval.status,
+          ...(approval.superseded_by ? { executedByApprovalId: approval.superseded_by } : {}),
           actionType: approval.action_type, target: approval.target,
           summary: "Approval execution is recorded. Consume its durable receipt; policy additions still require a fresh governed request for the previously denied action. Never replay an executed effect." }
         : value;
@@ -67,8 +83,8 @@ export async function holdWorkflowTaskForApprovalsOnClient(client: pg.Client, in
   const ids = [...new Set(input.approvalIds)];
   if (!ids.length || ids.length > 50 || ids.some(id => !uuid.test(id))) throw new Error("Invalid bounded approval wait.");
   const approvals = await approvalsForTask(client, input.runId, input.taskId, ids);
-  if (approvals.some(approval => !["pending", "approved", "executing", "executed"].includes(approval.status))) return "declined";
-  const resolved = approvals.every(approval => approval.status === "executed" && approval.executed_at);
+  if (approvals.some(approval => !satisfied(approval) && !["pending", "approved", "executing", "executed"].includes(approval.status))) return "declined";
+  const resolved = approvals.every(satisfied);
   const rounds = Number(input.continuation.approvalWaitRounds ?? 0);
   if (!Number.isInteger(rounds) || rounds < 0 || rounds >= 20) throw new Error("Bounded approval-wait limit reached.");
   let continuation: Record<string, unknown> = { ...input.continuation, approvalWaitRounds: rounds + 1,
@@ -114,7 +130,7 @@ export async function resolveWorkflowApprovalWaitOnClient(client: pg.Client, app
     const ids = (wait.content.approvalWait as ApprovalWait).approvalIds;
     if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some(id => !uuid.test(id))) throw new Error("Invalid approval checkpoint binding.");
     const approvals = await approvalsForTask(client, wait.runId, wait.taskId, ids);
-    const declined = approvals.find(approval => ["rejected", "failed", "dismissed", "expired"].includes(approval.status));
+    const declined = approvals.find(approval => !satisfied(approval) && ["rejected", "failed", "dismissed", "expired"].includes(approval.status));
     if (declined) {
       const reason = `Required approval ${declined.id} is ${declined.status}; the requested action did not establish success.`;
       await client.query(`update artifacts set content=jsonb_set(content,'{approvalWait,state}','"declined"'::jsonb) where uri=$1`, [wait.uri]);
@@ -124,7 +140,7 @@ export async function resolveWorkflowApprovalWaitOnClient(client: pg.Client, app
         summary: reason, metadata: JSON.stringify({ reason, approvalId: declined.id }) });
       await transitionWorkflowRun(client, { runId: wait.runId, to: "blocked", actor: "approval-executor", reason,
         idempotencyKey: `approval-wait-declined:${wait.taskId}:${declined.id}` });
-    } else if (approvals.every(approval => approval.status === "executed" && approval.executed_at)) {
+    } else if (approvals.every(satisfied)) {
       await client.query(`update artifacts set content=$2::jsonb where uri=$1`, [wait.uri, JSON.stringify(resolvedContinuation(wait.content, approvals))]);
       await client.query(`update workflow_tasks set available_at=now() where id=$1::uuid`, [wait.taskId]);
       await appendActionReceipt(client, { runId: wait.runId, agentId: wait.agentId, actionType: "stage_approval_resumed", target: wait.taskId,

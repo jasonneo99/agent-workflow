@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { withClient } from "./client.js";
 import { applyExecutedPolicyAdditions, holdWorkflowTaskForApprovalsOnClient, pendingActionApprovalIds, resolveWorkflowApprovalWaitOnClient } from "./approval-waits.js";
 import { projectConfigSchema } from "../../agent-registry/src/schemas.js";
+import { claimActionApprovalExecution, decideActionApproval, markActionApprovalExecution, requestActionApproval } from "./action-approvals.js";
 
 async function fixture(run: (state: { client: import("pg").Client; runId: string; taskId: string; nextId: string; ids: string[]; hold: () => Promise<string> }) => Promise<void>) {
   await withClient(async client => {
@@ -16,7 +17,7 @@ async function fixture(run: (state: { client: import("pg").Client; runId: string
           finished_at timestamptz,state_version bigint default 1,evaluation_metadata jsonb default '{}',requester_channel text);
         create table workflow_tasks(id uuid primary key,run_id uuid,agent_id text,status text,available_at timestamptz default now(),
           started_at timestamptz,finished_at timestamptz,worker_id text,lease_expires_at timestamptz,lease_generation bigint default 7);
-        create table action_approvals(id uuid primary key,run_id uuid,task_id uuid,status text,action_type text,target text,executed_at timestamptz);
+        create table action_approvals(id uuid primary key,run_id uuid,task_id uuid,status text,action_type text,target text,executed_at timestamptz,payload jsonb default '{}');
         create table artifacts(run_id uuid,task_id uuid,kind text,uri text unique,content jsonb);
         create table action_receipts(run_id uuid,agent_id text,action_type text,target text,summary text,metadata jsonb,prev_hash text,receipt_hash text,created_at timestamptz,metadata_serialization_version int);
         create table workflow_run_transitions(run_id uuid,from_status text,to_status text,state_version bigint,lease_epoch bigint,actor text,reason text,idempotency_key text,metadata jsonb,created_at timestamptz default now());
@@ -137,3 +138,74 @@ test("queue activity excludes future and infinite scheduling; newest actual work
   assert.deepEqual(rows.map(row=>row.run_id),['new','future','prepared']);
   assert.ok(rows.every(row=>Number.isFinite(row.activity.getTime())));
 }));
+
+const supersede=async(client:import("pg").Client,runId:string,duplicate:string,ran:string,previousStatus:string)=>{
+  await client.query("update action_approvals set status='dismissed' where id=$1",[duplicate]);
+  await client.query("insert into action_receipts(run_id,action_type,metadata) values($1,'action_approval_dismissed',$2::jsonb)",
+    [runId,JSON.stringify({approvalId:duplicate,nextStatus:"dismissed",previousStatus,supersededBy:ran})]);
+};
+const request=(link:string,command="npm test")=>JSON.stringify({proposedRule:command,rejectionArtifactUri:link});
+
+for(const previousStatus of ["approved","pending"])
+test(`a duplicate that was ${previousStatus} is done when the identical request already ran`,async()=>fixture(async({client,runId,taskId,ids,hold})=>{
+  await client.query("update action_approvals set payload=$2::jsonb where id=$1",[ids[0],request("db://first")]);
+  await client.query("update action_approvals set payload=$2::jsonb where id=$1",[ids[1],request("db://second")]);
+  await hold();
+  await client.query("update action_approvals set status='executed',executed_at=now() where id=$1",[ids[0]]);
+  await supersede(client,runId,ids[1]!,ids[0]!,previousStatus);
+  assert.equal(await resolveWorkflowApprovalWaitOnClient(client,ids[0]!),1);
+  assert.equal(await resolveWorkflowApprovalWaitOnClient(client,ids[1]!),0,"No duplicate continuation");
+  const duplicate=(await client.query("select content from artifacts")).rows[0].content.actionResults[2];
+  assert.equal(duplicate.status,"executed");assert.equal(duplicate.executedByApprovalId,ids[0]);
+  assert.equal((await client.query("select status from workflow_tasks where id=$1",[taskId])).rows[0].status,"queued");
+  assert.equal((await client.query("select status from action_approvals where id=$1",[ids[1]])).rows[0].status,"dismissed","History is not rewritten");
+}));
+
+test("a stage held after its approved duplicate already ran continues",async()=>fixture(async({client,runId,ids,hold})=>{
+  await client.query("update action_approvals set status='executed',executed_at=now() where id=$1",[ids[0]]);
+  await supersede(client,runId,ids[1]!,ids[0]!,"approved");
+  assert.equal(await hold(),"resolved");
+}));
+
+for(const [label,change] of [
+  ["was waiting but asked for something different",async(c,r,d,x)=>{await c.query("update action_approvals set payload=$2::jsonb where id=$1",[d,request("db://second","npm run other")]);await supersede(c,r,d,x,"pending");}],
+  ["had failed",async(c,r,d,x)=>supersede(c,r,d,x,"failed")],
+  ["asked for something different",async(c,r,d,x)=>{await c.query("update action_approvals set payload=$2::jsonb where id=$1",[d,request("db://second","npm run other")]);await supersede(c,r,d,x,"approved");}],
+  ["names a replacement that did not run",async(c,r,d,x)=>{await supersede(c,r,d,x,"approved");await c.query("update action_approvals set status='failed' where id=$1",[x]);}],
+  ["names a replacement from another task",async(c,r,d,x)=>{const other=randomUUID();await c.query("insert into action_approvals values($1,$2,$3,'executed','local_command','synthetic-test',now(),'{}')",[other,r,randomUUID()]);await supersede(c,r,d,other,"approved");}],
+  ["has no record of its earlier status",async(c,_r,d)=>{await c.query("update action_approvals set status='dismissed' where id=$1",[d]);}],
+  ["was refused",async(c,_r,d)=>{await c.query("update action_approvals set status='rejected' where id=$1",[d]);}],
+  ["expired",async(c,_r,d)=>{await c.query("update action_approvals set status='expired' where id=$1",[d]);}],
+] as Array<[string,(client:import("pg").Client,runId:string,duplicate:string,ran:string)=>Promise<unknown>]>)
+test(`a duplicate that ${label} still stops the run`,async()=>fixture(async({client,runId,taskId,ids,hold})=>{
+  await hold();
+  await client.query("update action_approvals set status='executed',executed_at=now() where id=$1",[ids[0]]);
+  await change(client,runId,ids[1]!,ids[0]!);
+  assert.equal(await resolveWorkflowApprovalWaitOnClient(client,ids[1]!),0);
+  assert.equal((await client.query("select status from workflow_tasks where id=$1",[taskId])).rows[0].status,"blocked");
+}));
+
+test("approving one of two identical requests continues the held stage through the real approval path",async()=>{
+  const projectId=randomUUID(),runId=randomUUID(),taskId=randomUUID();
+  // The suite's database is disposable, so these synthetic rows need no cleanup.
+  await withClient(async c=>{
+    await c.query("insert into agents(id,display_name,category,source_path,definition) values('synthetic-agent','Synthetic','test','synthetic','{}'),('workflow-orchestrator','Synthetic','test','synthetic','{}') on conflict do nothing");
+    await c.query("insert into projects(id,name,root_uri,config) values($1,$2,$3,'{}')",[projectId,`Synthetic ${projectId}`,`/synthetic/${projectId}`]);
+    await c.query("insert into workflow_runs(id,project_id,workflow_id,task,status,autonomy,lease_owner,lease_epoch,lease_expires_at) values($1,$2,null,'Synthetic','running','supervised','worker',5,now()+interval '1 minute')",[runId,projectId]);
+    await c.query("insert into workflow_tasks(id,run_id,stage_id,agent_id,status,idempotency_key,worker_id,lease_generation,lease_expires_at) values($1,$2,'implement','synthetic-agent','running','synthetic','worker',3,now()+interval '1 minute')",[taskId,runId]);
+  });
+  const ask=(copy:string)=>requestActionApproval({runId,taskId,stageId:"implement",agentId:"synthetic-agent",actionType:"project_policy_change",target:"actions.allowed_commands:npm test",
+    rationale:"Synthetic",policyDecision:{},payload:{changeKind:"allowed_command",proposedRule:"npm test",rejectionArtifactUri:`db://${copy}`},idempotencyKey:copy});
+  const first=await ask("first"),second=await ask("second");
+  assert.notEqual(first.approvalId,second.approvalId);
+  const hold=await withClient(async c=>{await c.query("begin");
+    const result=await holdWorkflowTaskForApprovalsOnClient(c,{runId,taskId,agentId:"synthetic-agent",workerId:"worker",fencingToken:"3",approvalIds:[first.approvalId,second.approvalId],
+      continuation:{version:1,round:1,actionResults:[first,second].map(item=>({type:"project_policy_change_approval_pending",approvalId:item.approvalId}))}},"5");
+    await c.query("commit");return result;});
+  assert.equal(hold,"waiting");
+  await decideActionApproval({approvalId:first.approvalId,decision:"approved",actor:"Synthetic owner"});
+  const claim=await claimActionApprovalExecution({approvalId:first.approvalId,actor:"Synthetic executor"});
+  await markActionApprovalExecution({approvalId:first.approvalId,status:"executed",actor:"Synthetic executor",summary:"Synthetic rule added",executionClaimToken:claim!.claimToken});
+  const state=await withClient(async c=>(await c.query("select t.status,t.available_at<=now() ready,r.status run,(select status from action_approvals where id=$2) duplicate from workflow_tasks t join workflow_runs r on r.id=t.run_id where t.id=$1",[taskId,second.approvalId])).rows[0]);
+  assert.deepEqual(state,{status:"queued",ready:true,run:"running",duplicate:"dismissed"});
+});

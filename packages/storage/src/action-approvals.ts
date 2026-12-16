@@ -420,26 +420,36 @@ export async function markActionApprovalExecution(input: {
         if (input.executionClaimToken) throw new Error("Approval execution claim was lost before finalization.");
         return null;
       }
+      const superseded: string[] = [];
       if (input.status === "executed") {
-        const dismissed = await client.query<{ id: string; agent_id: string }>(
-          `update action_approvals
+        // Keep the status each duplicate held before this update: only one that was
+        // approved or still waiting may later count as satisfied by this execution.
+        const dismissed = await client.query<{ id: string; agent_id: string; previous_status: string }>(
+          `with obsolete as (
+             select id, status from action_approvals
+              where id <> $1::uuid
+                and run_id = $2::uuid
+                and task_id is not distinct from $3::uuid
+                and action_type = $4
+                and target = $5
+                and status in ('pending', 'approved', 'failed')
+              for update)
+           update action_approvals aa
               set status = 'dismissed',
-                  decision_note = concat_ws(E'\n', nullif(decision_note, ''), 'Superseded by a successfully executed approval for the same action.'),
+                  decision_note = concat_ws(E'\n', nullif(aa.decision_note, ''), 'Superseded by a successfully executed approval for the same action.'),
                   updated_at = now()
-            where id <> $1::uuid
-              and run_id = $2::uuid
-              and task_id is not distinct from $3::uuid
-              and action_type = $4
-              and target = $5
-              and status in ('pending', 'approved', 'failed') returning id::text, agent_id`,
+             from obsolete
+            where aa.id = obsolete.id returning aa.id::text, aa.agent_id, obsolete.status as previous_status`,
           [approval.id, approval.runId, approval.taskId, approval.actionType, approval.target]
         );
         for (const obsolete of dismissed.rows) {
+          superseded.push(obsolete.id);
           await appendActionReceipt(client, {
             runId: approval.runId, agentId: obsolete.agent_id,
             actionType: "action_approval_dismissed", target: approval.target,
             summary: "Approval superseded by successful approved execution.",
-            metadata: JSON.stringify({ approvalId: obsolete.id, nextStatus: "dismissed" })
+            metadata: JSON.stringify({ approvalId: obsolete.id, nextStatus: "dismissed",
+              previousStatus: obsolete.previous_status, supersededBy: approval.id })
           });
         }
       }
@@ -462,6 +472,8 @@ export async function markActionApprovalExecution(input: {
           })
       });
       await resolveWorkflowApprovalWaitOnClient(client, approval.id);
+      // A stage may be held only on the duplicate, not on the one that ran.
+      for (const id of superseded) await resolveWorkflowApprovalWaitOnClient(client, id);
       await client.query("commit");
       return approval;
     } catch (error) {
