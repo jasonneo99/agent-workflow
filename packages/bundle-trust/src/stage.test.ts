@@ -25,7 +25,7 @@ test('staging signs selected payload and matching dependency record without trus
     const result=await prepareBundlePayload(f.input);assert.equal(result.verification.status,'valid-untrusted');assert.equal(result.verification.allowed,false);assert.equal(result.authorityTransferred,false);assert.equal(result.published,false);
     assert.ok((await fs.readFile(result.payloadDir+'/dependency-record.json')).equals(await fs.readFile(f.input.dependencyRecordPath)));
     await fs.writeFile(f.root+'/user.npmrc','');await fs.writeFile(f.root+'/global.npmrc','');
-    const packed=JSON.parse(execFileSync('npm',['pack','--offline','--ignore-scripts','--json','--cache',f.root+'/cache','--userconfig',f.root+'/user.npmrc','--globalconfig',f.root+'/global.npmrc','--pack-destination',f.root],{cwd:result.payloadDir,encoding:'utf8',env:{PATH:process.env.PATH,LANG:'C'},stdio:['ignore','pipe','pipe']}))[0];
+    const packed=JSON.parse(execFileSync('npm',['pack','--offline','--ignore-scripts','--json','--cache',f.root+'/cache','--userconfig',f.root+'/user.npmrc','--globalconfig',f.root+'/global.npmrc','--pack-destination',f.root],{cwd:result.payloadDir,encoding:'utf8',env:{PATH:process.env.PATH,HOME:f.root,LANG:'C'},stdio:['ignore','pipe','pipe']}))[0];
     const destination=f.root+'/recipient';await fs.mkdir(destination);execFileSync('tar',['-xzf',f.root+'/'+packed.filename,'-C',destination]);
     const verification=await verifyBundle(destination+'/package','require');assert.equal(verification.status,'valid-untrusted');assert.equal(verification.allowed,false);assert.equal(verification.integrityScope,'explicit-payload-v1');
     await assert.rejects(fs.access(result.payloadDir+'/executed.txt'));await assert.rejects(fs.access(destination+'/package/key.pem'));

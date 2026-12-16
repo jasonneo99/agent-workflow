@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +11,21 @@ import {verifyPublishPayload} from './publish.js';
 import {verifyBundle} from './index.js';
 
 const repo=process.cwd(),hash=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
+// Use the checkout's build when there is one; a fresh checkout or a run's test
+// container has none, so build once into a temporary directory.
+let temporaryBuild:Promise<string>|undefined;
+after(async()=>{if(temporaryBuild)await fs.rm(path.dirname(await temporaryBuild),{recursive:true,force:true});});
+async function builtDist():Promise<string>{
+ if(await fs.access(repo+'/dist/packages/bundle-trust/src/publish.js').then(()=>true,()=>false))return repo+'/dist';
+ return temporaryBuild??=(async()=>{
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-dist-')));
+  await fs.writeFile(root+'/package.json','{"type":"module"}');await fs.symlink(repo+'/node_modules',root+'/node_modules');
+  // Only the verifier and what it imports; type checking has its own command.
+  const config=root+'/tsconfig.json';await fs.writeFile(config,JSON.stringify({extends:repo+'/tsconfig.json',compilerOptions:{rootDir:repo,outDir:root+'/dist',noCheck:true,types:['node'],typeRoots:[repo+'/node_modules/@types']},include:[],files:[repo+'/packages/bundle-trust/src/publish.ts']}));
+  execFileSync(process.execPath,[repo+'/node_modules/typescript/bin/tsc','-p',config],{cwd:repo,stdio:'pipe'});
+  return root+'/dist';
+ })();
+}
 async function fixture(){
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'synthetic-publish-'))),source=root+'/source';
  await fs.mkdir(source+'/scripts',{recursive:true});await fs.mkdir(source+'/skills');
@@ -18,7 +33,7 @@ async function fixture(){
  await fs.writeFile(source+'/package.json',JSON.stringify(pkg));await fs.writeFile(source+'/scripts/canary.mjs','import fs from "node:fs";fs.writeFileSync("EXECUTED","unexpected");');await fs.writeFile(source+'/skills/SKILL.md','Return hello. No execution authority.');
  for(const f of ['verify-release-archive.mjs','unpack-release-archive.py'])await fs.copyFile(repo+'/scripts/'+f,source+'/scripts/'+f);
  // The verification program is trusted tooling; the candidate never supplies it.
- await fs.symlink(repo+'/dist',source+'/dist');
+ await fs.symlink(await builtDist(),source+'/dist');
  await fs.writeFile(source+'/package-lock.json',JSON.stringify({name:pkg.name,version:pkg.version,lockfileVersion:3,packages:{'':{...pkg}}}));
  const pair=generateKeyPairSync('ed25519'),key=root+'/key.pem';await fs.writeFile(key,pair.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
  const sourceFiles=['package.json','scripts/canary.mjs','scripts/verify-release-archive.mjs','scripts/unpack-release-archive.py','skills/SKILL.md'];
@@ -51,7 +66,10 @@ test('release payload rejects missing inventory, legacy scope, changed identity 
  }finally{await fs.rm(f.root,{recursive:true,force:true});}
 });
 
-test('actual workflow download and publish steps preserve the verified archive; external effects are synthetic',async()=>{
+// The release script unpacks with Python's extraction filter (3.12, or a patched
+// 3.11). Do not loosen the script for an older Python; say why this cannot run.
+const pythonFilters=(()=>{try{execFileSync('python3',['-c','import tarfile;tarfile.data_filter'],{stdio:'ignore'});return true;}catch{return false;}})();
+test('actual workflow download and publish steps preserve the verified archive; external effects are synthetic',{skip:pythonFilters?false:'python3 here has no tarfile extraction filter, which the release script requires'},async()=>{
  const f=await fixture();try{
   const npm=execFileSync('which',['npm'],{encoding:'utf8'}).trim();await fs.mkdir(f.root+'/bin');await fs.mkdir(f.root+'/runner');
   await fs.writeFile(f.root+'/bin/gh',`#!${process.execPath}\nimport fs from 'node:fs';import path from 'node:path';const a=process.argv.slice(2);if(a[0]!=='release'||a[1]!=='download'||a[a.indexOf('--repo')+1]!=='example/widgets'||a[2]!=='v0.4.12')throw Error('Unexpected download');const d=a[a.indexOf('--dir')+1];fs.mkdirSync(d,{recursive:true});fs.copyFileSync(process.env.SYNTHETIC_ARCHIVE,path.join(d,a[a.indexOf('--pattern')+1]));\n`,{mode:0o700});
