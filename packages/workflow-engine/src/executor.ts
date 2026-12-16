@@ -85,7 +85,7 @@ import {
   type ClaimedWorkflowTask
 } from "../../storage/src/postgres.js";
 import { createRenewingStageAuthority } from "./stage-authority.js";
-import { commandFailureEligibleForVerifyRetry, commandFailureIsDiagnosticEvidence, commandFailurePrecedesGovernedWrites, commandOutputEvidence, fileMutationRetryBudgetFromEnv, formatCommandFailureEvidence, npmPreflightDiagnostic, snapshotGitStatus, truncateCommandOutputForError, verifyRetryBudgetFromEnv } from "./command-failure.js";
+import { commandFailureEligibleForVerifyRetry, commandFailureHeadline, commandFailureIsDiagnosticEvidence, commandFailurePrecedesGovernedWrites, commandOutputEvidence, fileMutationRetryBudgetFromEnv, formatCommandFailureEvidence, npmPreflightDiagnostic, snapshotGitStatus, truncateCommandOutputForError, verifyRetryBudgetFromEnv } from "./command-failure.js";
 export * from "./command-failure.js";
 import { createStageTelemetry, flushStageTelemetry } from "./stage-telemetry.js";
 import { environmentalVerifyBlock, recordVerifyRetry } from "./verify-environmental.js";
@@ -1294,7 +1294,8 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               exitCode: commandResult.exitCode,
               timedOut: commandResult.timedOut,
               stdout: commandResult.stdout,
-              stderr: commandResult.stderr
+              stderr: commandResult.stderr,
+              verificationRecipe: commandResult.verificationRecipe
             });
             const truncatedOutput = truncateCommandOutputForError(
               [commandResult.stdout, commandResult.stderr].filter(Boolean).join("\n")
@@ -1342,7 +1343,7 @@ export async function runWorkerOnce(limit: number, options?: WorkerRunOptions): 
               });
               continue verifyActionRounds;
             }
-            throw new Error(`Requested command failed: ${commandLine}\n${failureEvidence}`);
+            throw new Error(`${commandFailureHeadline({ ...commandResult, commandLine })}\n${failureEvidence}`);
           }
         }
         const fileDispatch = await executeStageFileWrites({

@@ -70,6 +70,7 @@ import {
   commandFailurePrecedesGovernedWrites,
   diffGitFootprint,
   extractVerifyFailureFiles,
+  commandFailureHeadline,
   formatCommandFailureEvidence,
   isInternalWorkflowReceiptWrite,
   npmPreflightDiagnostic,
@@ -502,6 +503,25 @@ test("command failure evidence is self-diagnosing", () => {
     stderr: ""
   });
   assert.match(timedOut, /timed out/);
+});
+
+test("a passing command refused for skipped tests says so", () => {
+  const skipped = {
+    commandLine: "python3 -m unittest discover -s tests", exitCode: 0, timedOut: false,
+    stdout: "synthetic test output", stderr: "Ran 742 tests in 24.1s\n\nOK (skipped=4)",
+    verificationRecipe: { status: "failed" as const, cases: 742, passed: 738, skipped: 4,
+      reason: "Required tests must execute and pass with zero skips and the declared collection size." }
+  };
+  assert.equal(commandFailureHeadline(skipped),
+    "Requested command finished, but its tests were not accepted: python3 -m unittest discover -s tests");
+  const evidence = formatCommandFailureEvidence(skipped);
+  assert.match(evidence, /exited with code 0, but was not accepted\. Tests: 742 found, 738 passed, 4 skipped\. Required tests must execute and pass with zero skips/);
+  assert.ok(evidence.indexOf("4 skipped") < evidence.indexOf("synthetic test output"));
+  assert.match(formatCommandFailureEvidence({ ...skipped, verificationRecipe: { status: "failed", cases: null, passed: null, skipped: null, reason: null } }),
+    /was not accepted\. The test result could not be confirmed\.\n/);
+  // A real failure keeps its wording, whatever the test evidence says.
+  assert.equal(commandFailureHeadline({ ...skipped, exitCode: 1 }), `Requested command failed: ${skipped.commandLine}`);
+  assert.doesNotMatch(formatCommandFailureEvidence({ ...skipped, exitCode: 1 }), /not accepted/);
 });
 
 test("command retry eligibility covers verification and executor recovery", () => {

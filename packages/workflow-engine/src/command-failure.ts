@@ -41,15 +41,35 @@ export function truncateCommandOutputForError(
     : text.slice(0, headChars) + marker + (tailChars ? text.slice(-tailChars) : "");
 }
 
+type TestProof = { status: "passed" | "failed"; cases?: number | null; passed?: number | null; skipped?: number | null; reason?: string | null };
+
+/** A command can exit 0 and still be refused because its tests were skipped or
+ * could not be counted. Say that, instead of calling the command failed. */
+function unprovenReason(input: { exitCode: number | null; timedOut: boolean; verificationRecipe?: TestProof }): string | null {
+  const proof = input.verificationRecipe;
+  if (input.exitCode !== 0 || input.timedOut || proof?.status !== "failed") return null;
+  const counts = [[proof.cases, "found"], [proof.passed, "passed"], [proof.skipped, "skipped"]]
+    .filter(([count]) => typeof count === "number").map(([count, label]) => `${count} ${label}`);
+  return (counts.length ? `Tests: ${counts.join(", ")}. ` : "") + (proof.reason ?? "The test result could not be confirmed.");
+}
+
+export function commandFailureHeadline(input: { commandLine: string; exitCode: number | null; timedOut: boolean; verificationRecipe?: TestProof }): string {
+  return unprovenReason(input)
+    ? `Requested command finished, but its tests were not accepted: ${input.commandLine}`
+    : `Requested command failed: ${input.commandLine}`;
+}
+
 export function formatCommandFailureEvidence(input: {
   commandLine: string;
   exitCode: number | null;
   timedOut: boolean;
   stdout: string;
   stderr: string;
+  verificationRecipe?: TestProof;
 }): string {
   const combined = commandOutputEvidence(input.stdout ?? "", input.stderr ?? "");
-  const outcome = input.timedOut ? "timed out" : `exited with code ${input.exitCode}`;
+  const unproven = unprovenReason(input);
+  const outcome = input.timedOut ? "timed out" : `exited with code ${input.exitCode}${unproven ? `, but was not accepted. ${unproven.replace(/\.$/u, "")}` : ""}`;
   if (!combined) return `Command \`${input.commandLine}\` ${outcome}; it produced no output.`;
   return `Command \`${input.commandLine}\` ${outcome}.\nCommand output (truncated):\n${truncateCommandOutputForError(combined)}`;
 }
